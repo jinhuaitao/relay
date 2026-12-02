@@ -689,22 +689,22 @@ input:disabled { opacity: 0.65; cursor: not-allowed; }
    12 · 设置页
    ============================================================ */
 .settings-shell {
-    display: grid; grid-template-columns: 216px minmax(0, 1fr);
+    display: flex; flex-direction: column;
     min-height: 540px;
     background: var(--surface); border: 1px solid var(--line);
     border-radius: var(--r-lg); box-shadow: var(--sh-1), inset 0 1px 0 var(--card-hi); overflow: hidden;
 }
+/* 系统设置导航置于顶部：横向标签栏 */
 .settings-rail {
-    padding: 16px 12px; display: flex; flex-direction: column; gap: 3px;
-    background: var(--surface-2); border-right: 1px solid var(--line);
+    padding: 12px 14px; display: flex; flex-direction: row; align-items: center; gap: 6px;
+    background: var(--surface-2); border-bottom: 1px solid var(--line);
+    flex: 0 0 auto; overflow-x: auto;
 }
-.settings-rail-title {
-    font-size: 10px; font-weight: 600; letter-spacing: 0.13em; text-transform: uppercase;
-    color: var(--text-3); padding: 4px 10px 10px;
-}
+.settings-rail::-webkit-scrollbar { display: none; }
+.settings-rail-title { display: none; }
 .settings-tab {
-    display: flex; align-items: center; gap: 10px;
-    padding: 9px 11px; border-radius: 10px; border: 1px solid transparent;
+    display: flex; align-items: center; gap: 8px; flex: 0 0 auto;
+    padding: 9px 13px; border-radius: 9px; border: 1px solid transparent;
     font-size: 13px; font-weight: 500; color: var(--text-2);
     cursor: pointer; user-select: none; white-space: nowrap;
     transition: 0.16s ease;
@@ -716,7 +716,7 @@ input:disabled { opacity: 0.65; cursor: not-allowed; }
     border-color: var(--line); box-shadow: var(--sh-1);
 }
 .settings-tab.active i { color: var(--brand); opacity: 1; }
-.settings-main { padding: 22px 24px 0; min-width: 0; display: flex; flex-direction: column; }
+.settings-main { padding: 20px 24px 0; min-width: 0; display: flex; flex-direction: column; }
 #settingsForm { display: flex; flex-direction: column; flex: 1 1 auto; }
 .settings-content { display: none; }
 .settings-content.active { display: flex; flex-direction: column; gap: 16px; animation: pageIn 0.3s cubic-bezier(0.16, 1, 0.3, 1); }
@@ -892,13 +892,8 @@ input:disabled { opacity: 0.65; cursor: not-allowed; }
     .toolbar > .btn { width: 100%; }
     .toolbar .select-wrap { width: 132px; }
 
-    .settings-shell { grid-template-columns: 1fr; min-height: 0; }
-    .settings-rail {
-        flex-direction: row; overflow-x: auto; padding: 10px;
-        border-right: none; border-bottom: 1px solid var(--line); gap: 6px;
-    }
-    .settings-rail::-webkit-scrollbar { display: none; }
-    .settings-rail-title { display: none; }
+    .settings-shell { min-height: 0; }
+    .settings-rail { padding: 8px 10px; }
     .settings-tab { padding: 8px 12px; font-size: 12.5px; }
     .settings-main { padding: 16px 16px 0; }
     .settings-actions { margin: auto -16px 0; padding: 12px 16px; }
