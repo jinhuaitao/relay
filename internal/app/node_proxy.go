@@ -7,9 +7,9 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
+	"errors"
 	"io"
-	"math/big"
+	"math/rand"
 	"net"
 	"strings"
 	"sync"
@@ -136,12 +136,22 @@ func startProxy(t ForwardTask) {
 	}
 }
 
+// selectTarget 按策略从 targets 中选一个目标（不排除任何候选）。
 func selectTarget(tid string, targets []string, strategy string) string {
+	return selectTargetExcluding(tid, targets, strategy, nil)
+}
+
+// selectTargetExcluding 与 selectTarget 相同，但会跳过 exclude 中的目标。
+// 拨号失败重试时用它把已失败的目标剔除，避免反复撞同一个坏节点。
+func selectTargetExcluding(tid string, targets []string, strategy string, exclude map[string]bool) string {
 	var valid []string
 	var latencies []int64
 
 	for _, t := range targets {
 		t = strings.TrimSpace(t)
+		if t == "" || (exclude != nil && exclude[t]) {
+			continue
+		}
 		if v, ok := targetHealthMap.Load(t); ok {
 			lat := v.(int64)
 			if lat >= 0 {
@@ -151,24 +161,22 @@ func selectTarget(tid string, targets []string, strategy string) string {
 		}
 	}
 
+	// 健康表里没有任何可用目标（首次下发尚未探测，或全部故障）时回退到未探测的
+	// 全量候选。这里必须写回 trim 后的值：原实现直接回退原始 targets，
+	// 带空格的 target 会一路传到 dial 导致必然失败。
 	if len(valid) == 0 {
-		valid = targets
-		latencies = make([]int64, len(targets))
+		for _, t := range targets {
+			t = strings.TrimSpace(t)
+			if t == "" || (exclude != nil && exclude[t]) {
+				continue
+			}
+			valid = append(valid, t)
+		}
+		latencies = make([]int64, len(valid))
 	}
 
-	// 目标全部为空（规则未配置 target），返回空串让调用方放弃
+	// 目标全部为空（规则未配置 target，或全部已被排除），返回空串让调用方放弃
 	if len(valid) == 0 {
-		return ""
-	}
-	// 去除仅含空串的退化情况
-	nonEmpty := false
-	for _, t := range valid {
-		if strings.TrimSpace(t) != "" {
-			nonEmpty = true
-			break
-		}
-	}
-	if !nonEmpty {
 		return ""
 	}
 
@@ -215,8 +223,9 @@ func selectTarget(tid string, targets []string, strategy string) string {
 		return best
 
 	default:
-		n, _ := rand.Int(rand.Reader, big.NewInt(int64(len(valid))))
-		return valid[n.Int64()]
+		// math/rand 的顶层函数在 Go 1.20+ 自动随机播种且并发安全，
+		// 单次开销约 18ns，远低于 crypto/rand + big.Int 的约 380ns。
+		return valid[rand.Intn(len(valid))]
 	}
 }
 
@@ -245,20 +254,13 @@ func pipeTCP(ctx context.Context, src net.Conn, tid string, limit int64, strateg
 	}
 
 	allTargets := strings.Split(targetStr, ",")
-	bestTarget := selectTarget(tid, allTargets, strategy)
-	if bestTarget == "" {
-		return
-	}
 
-	vConn, _ := connCounters.LoadOrStore(bestTarget, new(int64))
-	atomic.AddInt64(vConn.(*int64), 1)
-	defer atomic.AddInt64(vConn.(*int64), -1)
-
-	dialer := net.Dialer{Timeout: 2 * time.Second}
-	dst, err := dialer.DialContext(ctx, "tcp", bestTarget)
+	dst, connCtr, err := dialWithFailover(ctx, tid, allTargets, strategy)
 	if err != nil {
 		return
 	}
+	// 与旧实现保持同一释放顺序：先关连接，再归还连接计数
+	defer atomic.AddInt64(connCtr, -1)
 	defer dst.Close()
 
 	v, ok := agentTraffic.Load(tid)
@@ -266,6 +268,49 @@ func pipeTCP(ctx context.Context, src net.Conn, tid string, limit int64, strateg
 		return
 	}
 	relayTCPPair(ctx, src, dst, v.(*TrafficCounter), limit, tid, tcpHalfCloseIdle)
+}
+
+// maxDialAttempts 是一次新建连接最多尝试的后端个数。
+// 单目标规则在第一次失败后就没有候选，不会产生无意义的重复拨号。
+const maxDialAttempts = 2
+
+var errNoTarget = errors.New("无可用目标")
+
+// dialWithFailover 按策略选路并建立连接。失败时立即把该目标标记为不可用、
+// 从候选里剔除后换下一个重试，避免单个后端故障直接丢弃客户端连接。
+// 原实现只拨一次，失败即断，容灾粒度只能等下一个新连接。
+func dialWithFailover(ctx context.Context, tid string, targets []string, strategy string) (net.Conn, *int64, error) {
+	tried := make(map[string]bool)
+	dialer := net.Dialer{Timeout: 2 * time.Second}
+	var lastErr error
+
+	for i := 0; i < maxDialAttempts; i++ {
+		best := selectTargetExcluding(tid, targets, strategy, tried)
+		if best == "" {
+			break
+		}
+		tried[best] = true
+
+		vConn, _ := connCounters.LoadOrStore(best, new(int64))
+		ctr := vConn.(*int64)
+		atomic.AddInt64(ctr, 1)
+
+		conn, err := dialer.DialContext(ctx, "tcp", best)
+		if err == nil {
+			return conn, ctr, nil
+		}
+
+		// 失败立刻归还计数，并标记不健康：下一轮选路会跳过它，
+		// 主控面板也能在一个上报周期内看到该目标转为异常。
+		atomic.AddInt64(ctr, -1)
+		targetHealthMap.Store(best, int64(-1))
+		lastErr = err
+	}
+
+	if lastErr == nil {
+		lastErr = errNoTarget
+	}
+	return nil, nil, lastErr
 }
 
 const tcpHalfCloseIdle = 2 * time.Minute

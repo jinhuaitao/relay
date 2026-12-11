@@ -739,9 +739,16 @@ func pushConfigToAll() {
 		var targetList []string
 		for _, ip := range rawIPs {
 			ip = strings.TrimSpace(ip)
-			if ip != "" {
-				targetList = append(targetList, fmt.Sprintf("%s:%s", ip, r.TargetPort))
+			if ip == "" {
+				continue
 			}
+			// IPv6 目标必须补方括号，否则 "2001:db8::1:8080" 会被
+			// net.SplitHostPort 判为 too many colons，健康探测与 dial 全部失败。
+			// 与下方入口任务对出口 IP 的处理保持一致。
+			if strings.Contains(ip, ":") && !strings.Contains(ip, "[") {
+				ip = "[" + ip + "]"
+			}
+			targetList = append(targetList, fmt.Sprintf("%s:%s", ip, r.TargetPort))
 		}
 		finalTargetStr := strings.Join(targetList, ",")
 
