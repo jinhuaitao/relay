@@ -27,3 +27,11 @@ var serviceWorkerJS string
 //
 //go:embed web/icons
 var iconsFS embed.FS
+
+// 第三方前端依赖（Chart.js / Remixicon）随二进制内嵌。
+// 过去这些资源来自公共 CDN：CDN 被投毒或不可达会直接影响面板渲染，
+// 且无法加 SRI（jsdelivr 的 chart.js 默认指向 latest，哈希不稳定）。
+// 内嵌后运行期完全不依赖任何外部静态资源，离线环境也能完整渲染。
+//
+//go:embed web/static
+var staticFS embed.FS

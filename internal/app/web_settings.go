@@ -332,6 +332,7 @@ func handleImportRules(w http.ResponseWriter, r *http.Request) {
 	// 避免脏数据造成规则互相覆盖或监听端口打架
 	seenIDs := make(map[string]bool, len(importedRules))
 	usedPorts := make(map[string]bool, len(importedRules)*2)
+	usedEndpoints := make(map[string]bool, len(importedRules)*2)
 	for i := range importedRules {
 		rid := importedRules[i].ID
 		if rid == "" || seenIDs[rid] {
@@ -339,7 +340,16 @@ func handleImportRules(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		seenIDs[rid] = true
-		usedPorts[importedRules[i].EntryPort] = true
+
+		// 与手工新建同样校验入口端口：同一节点上重复监听会在 Agent 侧静默失败
+		port, err := validateEntryPort(importedRules[i].EntryAgent, importedRules[i].EntryPort, usedEndpoints)
+		if err != nil {
+			json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "导入文件校验失败: " + err.Error()})
+			return
+		}
+		importedRules[i].EntryPort = port
+		usedEndpoints[endpointKey(importedRules[i].EntryAgent, port)] = true
+		usedPorts[port] = true
 	}
 	for i := range importedRules {
 		bp := importedRules[i].BridgePort

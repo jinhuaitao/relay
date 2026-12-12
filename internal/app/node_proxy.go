@@ -8,6 +8,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand"
 	"net"
@@ -23,6 +24,58 @@ type IpTracker struct {
 	mu    sync.Mutex
 	refs  map[string]int
 	count *int64
+}
+
+// --- 规则级共享限速 ---
+//
+// 旧实现把 rate.Limiter 建在 copyCount 内部，而每个 TCP 连接会起两个 copyCount
+// （Tx / Rx 各一个），于是面板上填的 SpeedLimit 实际是"每连接、每方向"各一份：
+// 单连接双向最高 2×，N 个并发连接最高 2N×。这与"最高带宽峰值限速"的产品语义不符。
+//
+// 现在改为每规则一个令牌桶，所有连接、两个方向、以及 UDP 报文共用同一份额度。
+var ruleLimiters sync.Map // tid -> *rate.Limiter
+
+// limiterBurst 是令牌桶的突发容量。取 TCP 复制缓冲大小：
+// 既能吸收一次完整缓冲区的突发，又不会让低速规则出现长时间静默。
+const limiterBurst = CopyBufferSize
+
+// setRuleLimiter 为规则安装（或清除）限速器。
+// bytesPerSec <= 0 表示不限速，直接删除条目避免规则删除后残留。
+func setRuleLimiter(tid string, bytesPerSec int64) {
+	if bytesPerSec > 0 {
+		ruleLimiters.Store(tid, rate.NewLimiter(rate.Limit(bytesPerSec), limiterBurst))
+		return
+	}
+	ruleLimiters.Delete(tid)
+}
+
+// loadRuleLimiter 取出规则共享的限速器，未配置限速时返回 nil。
+func loadRuleLimiter(tid string) *rate.Limiter {
+	if v, ok := ruleLimiters.Load(tid); ok {
+		return v.(*rate.Limiter)
+	}
+	return nil
+}
+
+// waitTokens 按令牌桶的 burst 上限分段申请令牌。
+// rate.Limiter.WaitN 在 n > Burst 时会直接返回错误，而 UDP 单包可达 64KB
+// （大于 TCP 的 32KB burst），因此不能直接调用 WaitN。
+func waitTokens(ctx context.Context, l *rate.Limiter, n int) error {
+	burst := l.Burst()
+	if burst <= 0 {
+		return nil
+	}
+	for n > 0 {
+		chunk := n
+		if chunk > burst {
+			chunk = burst
+		}
+		if err := l.WaitN(ctx, chunk); err != nil {
+			return err
+		}
+		n -= chunk
+	}
+	return nil
 }
 
 func (t *IpTracker) Add(addr string) {
@@ -57,7 +110,12 @@ func (t *IpTracker) Remove(addr string) {
 	}
 }
 
-func startProxy(t ForwardTask) {
+// startProxy 启动一条规则在本节点上的监听。
+//
+// 监听器改为**同步创建**：端口被占用、无权限、地址非法这类失败必须能被调用方
+// 感知并回报主控。旧实现把 net.Listen 放在 goroutine 里，失败时直接 return，
+// 表现为"面板显示运行中、实际没有任何监听"，运维极难定位。
+func startProxy(t ForwardTask) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	var closers []func()
 	var l sync.Mutex
@@ -79,19 +137,65 @@ func startProxy(t ForwardTask) {
 		}
 	}
 	runningListeners.Store(t.ID, closeAll)
-	v, _ := agentUserCounts.Load(t.ID)
+
+	// 规则级共享限速器：本规则所有连接/方向共用一份额度
+	setRuleLimiter(t.ID, t.SpeedLimit)
+
+	v, ok := agentUserCounts.Load(t.ID)
+	if !ok {
+		var zero int64
+		v, _ = agentUserCounts.LoadOrStore(t.ID, &zero)
+	}
 	userCountPtr := v.(*int64)
 	ipTracker := &IpTracker{refs: make(map[string]int), count: userCountPtr}
 
+	// 先同步建监听，失败立即返回错误
+	var tcpLn net.Listener
 	if t.Protocol == "tcp" || t.Protocol == "both" {
-		go func() {
-			ln, err := net.Listen("tcp", t.Listen)
-			if err != nil {
-				return
+		ln, err := net.Listen("tcp", t.Listen)
+		if err != nil {
+			setRuleLimiter(t.ID, 0)
+			runningListeners.Delete(t.ID)
+			return fmt.Errorf("TCP 监听 %s 失败: %w", t.Listen, err)
+		}
+		tcpLn = ln
+		l.Lock()
+		closers = append(closers, func() { ln.Close() })
+		l.Unlock()
+	}
+	var udpLn *net.UDPConn
+	if t.Protocol == "udp" || t.Protocol == "both" {
+		addr, rerr := net.ResolveUDPAddr("udp", t.Listen)
+		if rerr != nil {
+			if tcpLn != nil {
+				tcpLn.Close()
 			}
-			l.Lock()
-			closers = append(closers, func() { ln.Close() })
-			l.Unlock()
+			setRuleLimiter(t.ID, 0)
+			runningListeners.Delete(t.ID)
+			return fmt.Errorf("UDP 地址解析 %s 失败: %w", t.Listen, rerr)
+		}
+		ln, err := net.ListenUDP("udp", addr)
+		if err != nil {
+			if tcpLn != nil {
+				tcpLn.Close()
+			}
+			setRuleLimiter(t.ID, 0)
+			runningListeners.Delete(t.ID)
+			return fmt.Errorf("UDP 监听 %s 失败: %w", t.Listen, err)
+		}
+		udpLn = ln
+		l.Lock()
+		closers = append(closers, func() { ln.Close() })
+		l.Unlock()
+	}
+	if tcpLn == nil && udpLn == nil {
+		setRuleLimiter(t.ID, 0)
+		runningListeners.Delete(t.ID)
+		return fmt.Errorf("未知协议 %q（仅支持 tcp / udp / both）", t.Protocol)
+	}
+
+	if tcpLn != nil {
+		go func(ln net.Listener) {
 			for {
 				c, e := ln.Accept()
 				if e != nil {
@@ -107,33 +211,24 @@ func startProxy(t ForwardTask) {
 				l.Unlock()
 				ipTracker.Add(c.RemoteAddr().String())
 				go func(conn net.Conn) {
-					pipeTCP(ctx, conn, t.ID, t.SpeedLimit, t.LBStrategy)
+					pipeTCP(ctx, conn, t.ID, t.LBStrategy)
 					l.Lock()
 					delete(activeConns, conn)
 					l.Unlock()
 					ipTracker.Remove(conn.RemoteAddr().String())
 				}(c)
 			}
-		}()
+		}(tcpLn)
 	}
-	if t.Protocol == "udp" || t.Protocol == "both" {
+	if udpLn != nil {
 		// stop 信号随 closeAll 下发，确保会话清理协程随规则删除退出，不再泄漏
 		udpStop := make(chan struct{})
 		l.Lock()
 		closers = append(closers, func() { close(udpStop) })
 		l.Unlock()
-		go func() {
-			addr, _ := net.ResolveUDPAddr("udp", t.Listen)
-			ln, err := net.ListenUDP("udp", addr)
-			if err != nil {
-				return
-			}
-			l.Lock()
-			closers = append(closers, func() { ln.Close() })
-			l.Unlock()
-			handleUDP(ln, t.ID, ipTracker, t.SpeedLimit, t.LBStrategy, udpStop)
-		}()
+		go handleUDP(udpLn, t.ID, ipTracker, t.LBStrategy, udpStop)
 	}
+	return nil
 }
 
 // selectTarget 按策略从 targets 中选一个目标（不排除任何候选）。
@@ -243,7 +338,7 @@ func consumeQuota(tid string, n int64) {
 	}
 }
 
-func pipeTCP(ctx context.Context, src net.Conn, tid string, limit int64, strategy string) {
+func pipeTCP(ctx context.Context, src net.Conn, tid string, strategy string) {
 	defer src.Close()
 
 	var targetStr string
@@ -267,12 +362,13 @@ func pipeTCP(ctx context.Context, src net.Conn, tid string, limit int64, strateg
 	if !ok {
 		return
 	}
-	relayTCPPair(ctx, src, dst, v.(*TrafficCounter), limit, tid, tcpHalfCloseIdle)
+	relayTCPPair(ctx, src, dst, v.(*TrafficCounter), tid, tcpHalfCloseIdle)
 }
 
-// maxDialAttempts 是一次新建连接最多尝试的后端个数。
-// 单目标规则在第一次失败后就没有候选，不会产生无意义的重复拨号。
-const maxDialAttempts = 2
+// maxDialAttempts 是一次新建连接最多尝试的后端个数上限。
+// 实际次数取 min(候选数, 上限)：候选只有 1 个时不做无意义的重复拨号，
+// 多目标容灾时也不会因为上限太小而放弃仍然健康的后端。
+const maxDialAttempts = 3
 
 var errNoTarget = errors.New("无可用目标")
 
@@ -284,7 +380,11 @@ func dialWithFailover(ctx context.Context, tid string, targets []string, strateg
 	dialer := net.Dialer{Timeout: 2 * time.Second}
 	var lastErr error
 
-	for i := 0; i < maxDialAttempts; i++ {
+	attempts := len(targets)
+	if attempts > maxDialAttempts {
+		attempts = maxDialAttempts
+	}
+	for i := 0; i < attempts; i++ {
 		best := selectTargetExcluding(tid, targets, strategy, tried)
 		if best == "" {
 			break
@@ -317,9 +417,12 @@ const tcpHalfCloseIdle = 2 * time.Minute
 
 // Propagate a clean EOF as a FIN without closing the still-writable socket.
 // Only half-closed connections have a forwarding idle deadline.
-func relayTCPPair(ctx context.Context, src, dst net.Conn, cnt *TrafficCounter, limit int64, tid string, halfCloseIdle time.Duration) {
+func relayTCPPair(ctx context.Context, src, dst net.Conn, cnt *TrafficCounter, tid string, halfCloseIdle time.Duration) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+
+	// 每规则一个共享令牌桶：两个方向、所有连接共用同一份额度
+	limiter := loadRuleLimiter(tid)
 
 	finished := make(chan bool, 2)
 	progress := make(chan struct{}, 1)
@@ -334,7 +437,7 @@ func relayTCPPair(ctx context.Context, src, dst net.Conn, cnt *TrafficCounter, l
 	}
 	pump := func(to, from net.Conn, count *int64) {
 		clean := false
-		if copyCount(ctx, to, from, count, limit, tid, touch) == nil {
+		if copyCount(ctx, to, from, count, limiter, tid, touch) == nil {
 			if writer, ok := to.(interface{ CloseWrite() error }); ok {
 				clean = writer.CloseWrite() == nil
 			}
@@ -346,6 +449,13 @@ func relayTCPPair(ctx context.Context, src, dst net.Conn, cnt *TrafficCounter, l
 
 	pending := 2
 	var timer *time.Timer
+	// 定时器在函数出口统一停止：绝不能在 for 循环体内 defer，
+	// 否则每轮都会往 defer 链上追加一条，直到函数返回才执行。
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	var idle <-chan time.Time
 drain:
 	for {
@@ -358,12 +468,17 @@ drain:
 			if !clean {
 				break drain
 			}
-			timer = time.NewTimer(halfCloseIdle)
-			defer timer.Stop()
+			if timer == nil {
+				timer = time.NewTimer(halfCloseIdle)
+			} else {
+				timer.Reset(halfCloseIdle)
+			}
 			idle = timer.C
 			draining.Store(true)
 		case <-progress:
-			timer.Reset(halfCloseIdle)
+			if timer != nil {
+				timer.Reset(halfCloseIdle)
+			}
 		case <-idle:
 			// Prefer a write already queued when the idle timer fired.
 			select {
@@ -386,13 +501,27 @@ drain:
 	}
 }
 
-func handleUDP(ln *net.UDPConn, tid string, tracker *IpTracker, limit int64, strategy string, stop <-chan struct{}) {
+func handleUDP(ln *net.UDPConn, tid string, tracker *IpTracker, strategy string, stop <-chan struct{}) {
 	udpSessions := &sync.Map{}
 	v, ok := agentTraffic.Load(tid)
 	if !ok {
 		return
 	}
 	cnt := v.(*TrafficCounter)
+	// 规则级限速同样约束 UDP：旧实现完全没有对 UDP 应用 SpeedLimit
+	limiter := loadRuleLimiter(tid)
+
+	// 限速等待需要一个可取消的 ctx：规则被删除时 stop 会关闭，
+	// 否则低速规则（如 1KB/s）的读循环会在令牌等待里滞留数十秒才退出。
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-stop:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
@@ -424,6 +553,14 @@ func handleUDP(ln *net.UDPConn, tid string, tracker *IpTracker, limit int64, str
 		if err != nil {
 			udpBufPool.Put(bufPtr)
 			break
+		}
+		// 等待令牌会短暂阻塞读循环，未取走的报文由内核 socket 缓冲承接，
+		// 队列写满后内核丢包——这正是限速规则应当表现出的行为。
+		if limiter != nil {
+			if werr := waitTokens(ctx, limiter, n); werr != nil {
+				udpBufPool.Put(bufPtr)
+				continue
+			}
 		}
 		atomic.AddInt64(&cnt.Tx, int64(n))
 		consumeQuota(tid, int64(n))
@@ -478,6 +615,12 @@ func handleUDP(ln *net.UDPConn, tid string, tracker *IpTracker, limit int64, str
 						atomic.AddInt64(vConn.(*int64), -1)
 						break
 					}
+					// 回程方向同样计入规则级限速额度
+					if limiter != nil {
+						if werr := waitTokens(ctx, limiter, m); werr != nil {
+							continue
+						}
+					}
 					ln.WriteToUDP(b[:m], sa)
 					atomic.AddInt64(&cnt.Rx, int64(m))
 					consumeQuota(tid, int64(m))
@@ -488,24 +631,18 @@ func handleUDP(ln *net.UDPConn, tid string, tracker *IpTracker, limit int64, str
 }
 
 // copyCount returns nil only on a clean read EOF.
-func copyCount(ctx context.Context, dst io.Writer, src io.Reader, c *int64, limit int64, tid string, progress func()) error {
+func copyCount(ctx context.Context, dst io.Writer, src io.Reader, c *int64, limiter *rate.Limiter, tid string, progress func()) error {
 	bufPtr := bufPool.Get().(*[]byte)
 	defer bufPool.Put(bufPtr)
 	buf := *bufPtr
 
-	// 初始化官方令牌桶限速器
-	var limiter *rate.Limiter
-	if limit > 0 {
-		// Limit(limit) 表示每秒允许的字节数，Burst 设为 32KB 应对缓冲区突发
-		limiter = rate.NewLimiter(rate.Limit(limit), CopyBufferSize)
-	}
-
 	for {
 		nr, err := src.Read(buf)
 		if nr > 0 {
-			// 如果开启了限速，平滑消费令牌，替代粗暴的 time.Sleep
+			// 规则级令牌桶：平滑消费令牌，替代粗暴的 time.Sleep。
+			// limiter 由调用方按 tid 共享，因此这里是"整条规则"的总带宽上限。
 			if limiter != nil {
-				if waitErr := limiter.WaitN(ctx, nr); waitErr != nil {
+				if waitErr := waitTokens(ctx, limiter, nr); waitErr != nil {
 					return waitErr
 				}
 			}

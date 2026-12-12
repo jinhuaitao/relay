@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/time/rate"
 )
 
 const tcpTestTimeout = 1500 * time.Millisecond
@@ -64,7 +66,7 @@ func testTCPTaskWithContext(t *testing.T, ctx context.Context, src net.Conn, dst
 	activeTargets.Store(tid, target)
 	agentTraffic.Store(tid, ctr)
 	done := make(chan struct{})
-	go func() { defer close(done); pipeTCP(ctx, src, tid, 0, "rr") }()
+	go func() { defer close(done); pipeTCP(ctx, src, tid, "rr") }()
 	t.Cleanup(func() {
 		src.Close()
 		select {
@@ -232,7 +234,7 @@ func testTCPPair(t *testing.T, halfCloseIdle time.Duration) (client, backend *ne
 		defer close(closed)
 		defer src.Close()
 		defer dst.Close()
-		relayTCPPair(context.Background(), src, dst, &TrafficCounter{}, 0, t.Name(), halfCloseIdle)
+		relayTCPPair(context.Background(), src, dst, &TrafficCounter{}, t.Name(), halfCloseIdle)
 	}()
 	t.Cleanup(func() {
 		src.Close()
@@ -321,7 +323,8 @@ func TestTCPCountedCopyCancelsLimiterWait(t *testing.T) {
 		}
 		return 0, io.EOF
 	})
-	go func() { done <- copyCount(ctx, io.Discard, reader, &c, 1, t.Name(), func() {}) }()
+	lim := rate.NewLimiter(rate.Limit(1), CopyBufferSize)
+	go func() { done <- copyCount(ctx, io.Discard, reader, &c, lim, t.Name(), func() {}) }()
 	select {
 	case <-ready:
 	case <-time.After(tcpTestTimeout):
@@ -376,14 +379,14 @@ func TestTCPCountedCopyShortWrites(t *testing.T) {
 	var got bytes.Buffer
 	var ctr int64
 	writer := tcpTestWriteFunc(func(p []byte) (int, error) { return got.Write(p[:min(3, len(p))]) })
-	if err := copyCount(context.Background(), writer, bytes.NewReader(payload), &ctr, 0, t.Name(), func() {}); err != nil {
+	if err := copyCount(context.Background(), writer, bytes.NewReader(payload), &ctr, nil, t.Name(), func() {}); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(got.Bytes(), payload) || ctr != int64(len(payload)) {
 		t.Fatalf("short-write output or count mismatch: %q, %d", got.Bytes(), ctr)
 	}
 	writer = tcpTestWriteFunc(func(p []byte) (int, error) { return 0, nil })
-	if err := copyCount(context.Background(), writer, bytes.NewReader(payload), &ctr, 0, t.Name(), func() {}); err != io.ErrShortWrite {
+	if err := copyCount(context.Background(), writer, bytes.NewReader(payload), &ctr, nil, t.Name(), func() {}); err != io.ErrShortWrite {
 		t.Fatalf("expected io.ErrShortWrite on a zero write, got %v", err)
 	}
 }

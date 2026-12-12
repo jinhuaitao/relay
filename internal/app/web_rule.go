@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"html"
 	"math/big"
 	"net/http"
 	"strconv"
@@ -38,14 +39,79 @@ func assignBridgePort(used map[string]bool) string {
 }
 
 // pickBridgePortNoLock 对照全部现有规则的桥端口与入口端口查重，
-// 避免随机端口撞上已有转发监听。调用方必须持有 mu。
-func pickBridgePortNoLock() string {
-	used := make(map[string]bool, len(rules)*2)
+// 避免随机端口撞上已有转发监听。extra 用于额外保留（例如本次新建规则的入口端口，
+// 当入口与出口是同一台节点时，桥端口绝不能与入口端口相同）。
+// 调用方必须持有 mu。
+func pickBridgePortNoLock(extra ...string) string {
+	used := make(map[string]bool, len(rules)*2+len(extra))
 	for _, r := range rules {
 		used[r.BridgePort] = true
 		used[r.EntryPort] = true
 	}
+	for _, p := range extra {
+		if p != "" {
+			used[p] = true
+		}
+	}
 	return assignBridgePort(used)
+}
+
+// endpointKey 把"节点 + 端口"组合成唯一键。
+// 端口冲突只可能发生在**同一台节点**上：不同机器监听同一个端口互不影响。
+func endpointKey(agent, port string) string {
+	return agent + "|" + strings.TrimSpace(port)
+}
+
+// usedEndpointsNoLock 收集现有规则占用的全部监听端点，skipID 用于编辑时排除自身。
+// 调用方必须持有 mu。
+func usedEndpointsNoLock(skipID string) map[string]bool {
+	used := make(map[string]bool, len(rules)*2)
+	for _, r := range rules {
+		if r.ID == skipID {
+			continue
+		}
+		used[endpointKey(r.EntryAgent, r.EntryPort)] = true
+		used[endpointKey(r.ExitAgent, r.BridgePort)] = true
+	}
+	return used
+}
+
+// validateEntryPort 校验用户填写的入口端口。
+//
+// 过去这里完全不校验：端口非数字、超出 1-65535、或与同节点其他规则重复都会
+// 直接落库，随后 Agent 侧 net.Listen 失败且静默 return——面板显示"运行中"，
+// 实际没有任何监听。现在把错误挡在写库之前。
+func validateEntryPort(agent, port string, used map[string]bool) (string, error) {
+	p := strings.TrimSpace(port)
+	if p == "" {
+		return "", fmt.Errorf("入口端口不能为空")
+	}
+	n, err := strconv.Atoi(p)
+	if err != nil || n < 1 || n > 65535 {
+		return "", fmt.Errorf("入口端口 %q 不是合法端口（1-65535）", port)
+	}
+	if strings.TrimSpace(agent) == "" {
+		return "", fmt.Errorf("入口节点不能为空")
+	}
+	if used[endpointKey(agent, strconv.Itoa(n))] {
+		return "", fmt.Errorf("入口端口 %d 已被节点 %s 上的其他规则占用", n, agent)
+	}
+	return strconv.Itoa(n), nil
+}
+
+// writeRuleError 在规则表单校验失败时给出可读的提示页（而不是一个空白的 400）。
+func writeRuleError(w http.ResponseWriter, msg string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusBadRequest)
+	fmt.Fprintf(w, `<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
+<title>规则校验失败</title><style>
+body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#0b1220;color:#e5e7eb;
+display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
+.box{max-width:520px;padding:28px 32px;border:1px solid #334155;border-radius:14px;background:#111a2b}
+h1{font-size:17px;margin:0 0 12px;color:#f87171}p{margin:0 0 20px;line-height:1.7;color:#cbd5e1}
+a{display:inline-block;padding:9px 18px;border-radius:9px;background:#0d9f76;color:#fff;
+text-decoration:none;font-size:14px}</style></head><body><div class="box">
+<h1>规则校验失败</h1><p>%s</p><a href="/#rules">返回规则列表</a></div></body></html>`, html.EscapeString(msg))
 }
 
 func handleAddRule(w http.ResponseWriter, r *http.Request) {
@@ -55,9 +121,17 @@ func handleAddRule(w http.ResponseWriter, r *http.Request) {
 	if lbStrategy == "" {
 		lbStrategy = "random"
 	}
+	entryAgent := strings.TrimSpace(r.FormValue("entry_agent"))
+	exitAgent := strings.TrimSpace(r.FormValue("exit_agent"))
 
 	mu.Lock()
-	finalBridgePort := pickBridgePortNoLock()
+	entryPort, err := validateEntryPort(entryAgent, r.FormValue("entry_port"), usedEndpointsNoLock(""))
+	if err != nil {
+		mu.Unlock()
+		writeRuleError(w, err.Error())
+		return
+	}
+	finalBridgePort := pickBridgePortNoLock(entryPort)
 	if finalBridgePort == "" {
 		mu.Unlock()
 		http.Error(w, "无可用桥端口（20000-49999 已全部占用）", http.StatusInternalServerError)
@@ -67,9 +141,9 @@ func handleAddRule(w http.ResponseWriter, r *http.Request) {
 		ID:           generateUUID(),
 		Group:        r.FormValue("group"),
 		Note:         r.FormValue("note"),
-		EntryAgent:   r.FormValue("entry_agent"),
-		EntryPort:    r.FormValue("entry_port"),
-		ExitAgent:    r.FormValue("exit_agent"),
+		EntryAgent:   entryAgent,
+		EntryPort:    entryPort,
+		ExitAgent:    exitAgent,
 		TargetIP:     r.FormValue("target_ip"),
 		TargetPort:   r.FormValue("target_port"),
 		Protocol:     r.FormValue("protocol"),
@@ -80,7 +154,7 @@ func handleAddRule(w http.ResponseWriter, r *http.Request) {
 	})
 	upsertRuleNoLock(rules[len(rules)-1])
 	mu.Unlock()
-	addLog(r, "新增规则", fmt.Sprintf("备注: %s, 入口 %s:%s → 出口 %s:%s", r.FormValue("note"), r.FormValue("entry_agent"), r.FormValue("entry_port"), r.FormValue("exit_agent"), r.FormValue("target_port")))
+	addLog(r, "新增规则", fmt.Sprintf("备注: %s, 入口 %s:%s → 出口 %s:%s", r.FormValue("note"), entryAgent, entryPort, exitAgent, r.FormValue("target_port")))
 	go pushConfigToAll()
 	http.Redirect(w, r, "/#rules", http.StatusSeeOther)
 }
@@ -93,15 +167,22 @@ func handleEditRule(w http.ResponseWriter, r *http.Request) {
 	if lbStrategy == "" {
 		lbStrategy = "random"
 	}
+	entryAgent := strings.TrimSpace(r.FormValue("entry_agent"))
 
 	mu.Lock()
+	entryPort, err := validateEntryPort(entryAgent, r.FormValue("entry_port"), usedEndpointsNoLock(id))
+	if err != nil {
+		mu.Unlock()
+		writeRuleError(w, err.Error())
+		return
+	}
 	for i := range rules {
 		if rules[i].ID == id {
 			rules[i].Group = r.FormValue("group")
 			rules[i].Note = r.FormValue("note")
-			rules[i].EntryAgent = r.FormValue("entry_agent")
-			rules[i].EntryPort = r.FormValue("entry_port")
-			rules[i].ExitAgent = r.FormValue("exit_agent")
+			rules[i].EntryAgent = entryAgent
+			rules[i].EntryPort = entryPort
+			rules[i].ExitAgent = strings.TrimSpace(r.FormValue("exit_agent"))
 			rules[i].TargetIP = r.FormValue("target_ip")
 			rules[i].TargetPort = r.FormValue("target_port")
 			rules[i].Protocol = r.FormValue("protocol")

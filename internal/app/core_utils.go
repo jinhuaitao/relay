@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -146,6 +147,95 @@ func isLoopbackRequest(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// cgnatNet 是 RFC 6598 的运营商级 NAT 网段，Go 的 IsPrivate 不覆盖它。
+var cgnatNet = func() *net.IPNet {
+	_, n, err := net.ParseCIDR("100.64.0.0/10")
+	if err != nil {
+		return nil
+	}
+	return n
+}()
+
+// probeTargetAllowed 判断主控是否可以主动 Dial 节点自报的地址。
+//
+// 主控会按节点汇报的 IPv4/IPv6 做入站连通性探测（见 handleAgentConn）。
+// 如果不加限制，任何持有合法 token 的节点都能让主控去连接**内网任意地址与端口**，
+// 把面板变成一台内网扫描器 / SSRF 跳板。这里只放行公网单播地址：
+// 内网、回环、链路本地、CGNAT、组播一律跳过，直接回退到 TCP 层的 RemoteAddr
+// （真实来源地址）——既堵住探测面，也不影响正常节点的上线判定。
+func probeTargetAllowed(ipStr string) bool {
+	ip := net.ParseIP(strings.Trim(strings.TrimSpace(ipStr), "[]"))
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+		return false
+	}
+	if cgnatNet != nil && cgnatNet.Contains(ip) {
+		return false
+	}
+	// 0.0.0.0/8 与 IPv4 广播地址同样不应被探测
+	if v4 := ip.To4(); v4 != nil && (v4[0] == 0 || v4.Equal(net.IPv4bcast)) {
+		return false
+	}
+	return true
+}
+
+// geoLookupDisabled 允许通过环境变量彻底关闭节点地理位置查询。
+//
+// 该查询会把节点的公网 IP 发给第三方服务（即使走 HTTPS，仍是第三方）。
+// 对隐私敏感或内网隔离的环境，可用 RELAY_DISABLE_GEO=1 关掉，
+// 代价只是节点卡片上少一个国旗 Emoji。
+func geoLookupDisabled() bool {
+	v := strings.TrimSpace(os.Getenv("RELAY_DISABLE_GEO"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// --- 最近日志缓存 ---
+//
+// broadcastLoop 每秒都要把最近 15 条日志推给所有面板。直接查库会让这条
+// 1Hz 的推送持续占用唯一的 SQLite 连接（SetMaxOpenConns(1)），与每日流量刷盘、
+// 规则落盘互相排队。这里加一层短 TTL 缓存：日志写入时主动失效，保证不陈旧。
+const logCacheTTL = 5 * time.Second
+
+func invalidateLogCache() {
+	logCacheMu.Lock()
+	logCacheTime = time.Time{}
+	logCacheMu.Unlock()
+}
+
+// recentLogsCached 返回最近 limit 条日志。返回的切片整体替换、从不原地修改，
+// 因此并发读取旧切片是安全的。
+func recentLogsCached(limit int) []OpLog {
+	logCacheMu.Lock()
+	defer logCacheMu.Unlock()
+
+	if !logCacheTime.IsZero() && time.Since(logCacheTime) < logCacheTTL {
+		return logCache
+	}
+	if db == nil {
+		return logCache
+	}
+
+	rows, err := db.Query("SELECT time, ip, COALESCE(category,'') AS category, action, msg FROM logs ORDER BY id DESC LIMIT ?", limit)
+	if err != nil {
+		return logCache
+	}
+	defer rows.Close()
+
+	out := make([]OpLog, 0, limit)
+	for rows.Next() {
+		var l OpLog
+		if rows.Scan(&l.Time, &l.IP, &l.Category, &l.Action, &l.Msg) == nil {
+			out = append(out, l)
+		}
+	}
+	logCache = out
+	logCacheTime = time.Now()
+	return out
+}
+
 // enableKeepAlive 在底层 TCP 连接上开启 keepalive 探测。
 // 没有它，节点断电或链路黑洞时内核要等默认的十几分钟重传超时才会报错，
 // 期间面板会一直把死节点显示为"在线"。
@@ -192,6 +282,7 @@ func addLog(r *http.Request, action, msg string) {
 	if db != nil {
 		_, _ = db.Exec("INSERT INTO logs (time, ip, category, action, msg) VALUES (?,?,?,?,?)", now, ip, category, action, msg)
 	}
+	invalidateLogCache()
 }
 
 func addSystemLog(ip, action, msg string) {
@@ -200,6 +291,7 @@ func addSystemLog(ip, action, msg string) {
 	if db != nil {
 		_, _ = db.Exec("INSERT INTO logs (time, ip, category, action, msg) VALUES (?,?,?,?,?)", now, ip, category, action, msg)
 	}
+	invalidateLogCache()
 }
 
 // compareVersions 语义化版本比较，返回 >0 表示 a 更新、<0 表示 b 更新、0 表示相等

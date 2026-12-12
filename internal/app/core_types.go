@@ -78,8 +78,6 @@ type AppConfig struct {
 	R2SecretKey        string            `json:"r2_secret_key"`
 	R2Endpoint         string            `json:"r2_endpoint"`
 	R2Bucket           string            `json:"r2_bucket"`
-	Rules              []LogicalRule     `json:"saved_rules"`
-	Logs               []OpLog           `json:"logs"`
 }
 
 type ForwardTask struct {
@@ -105,6 +103,16 @@ type TrafficReport struct {
 type HealthReport struct {
 	TaskID  string `json:"task_id"`
 	Latency int64  `json:"lat"`
+}
+
+// TaskErrorReport 是 Agent 侧启动转发任务失败时回传给主控的错误。
+//
+// 典型场景：规则入口端口在节点上已被别的进程占用。旧实现里 startProxy 在
+// goroutine 内 net.Listen 失败后直接 return，主控无从得知，面板上规则一直
+// 显示"运行中"，而实际端口根本没有监听——这类静默失败靠人肉排查几乎不可能。
+type TaskErrorReport struct {
+	TaskID string `json:"task_id"`
+	Error  string `json:"error"`
 }
 
 type AgentInfo struct {

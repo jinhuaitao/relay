@@ -150,7 +150,13 @@ func deleteRuleRowNoLock(id string) {
 // 调用方必须持有 mu。
 func saveSettingsNoLock() {
 	conf := config
-	tx, _ := db.Begin()
+	// db.Begin 失败时 tx 为 nil，后续 tx.Exec 会直接 panic 掉整个进程。
+	// 这里是初始化、改设置、改规则的高频路径，必须先判错再使用。
+	tx, err := db.Begin()
+	if err != nil {
+		log.Printf("⚠️ 保存系统设置失败（无法开启事务）: %v", err)
+		return
+	}
 	setS := func(k, v string) { _, _ = tx.Exec("INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)", k, v) }
 	setS("web_user", conf.WebUser)
 	setS("web_pass", conf.WebPass)
@@ -180,7 +186,9 @@ func saveSettingsNoLock() {
 	setS("r2_secret_key", conf.R2SecretKey)
 	setS("r2_endpoint", conf.R2Endpoint)
 	setS("r2_bucket", conf.R2Bucket)
-	_ = tx.Commit()
+	if err := tx.Commit(); err != nil {
+		log.Printf("⚠️ 保存系统设置失败（提交事务）: %v", err)
+	}
 }
 
 // saveConfigNoLock 全量落盘（settings + 规则集合）。
@@ -192,7 +200,12 @@ func saveConfigNoLock() {
 	lRules := make([]LogicalRule, len(rules))
 	copy(lRules, rules)
 
-	tx, _ := db.Begin()
+	// 与 saveSettingsNoLock 同理：事务开启失败必须提前返回，不能拿 nil tx 调 Exec。
+	tx, err := db.Begin()
+	if err != nil {
+		log.Printf("⚠️ 全量落盘失败（无法开启事务）: %v", err)
+		return
+	}
 	for _, r := range lRules {
 		_, _ = tx.Exec(ruleUpsertSQL, ruleArgs(r)...)
 	}
@@ -206,7 +219,9 @@ func saveConfigNoLock() {
 		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(lRules)), ",")
 		_, _ = tx.Exec("DELETE FROM rules WHERE id NOT IN ("+placeholders+")", ids...)
 	}
-	_ = tx.Commit()
+	if err := tx.Commit(); err != nil {
+		log.Printf("⚠️ 全量落盘失败（提交事务）: %v", err)
+	}
 }
 
 func cleanOldLogs() {

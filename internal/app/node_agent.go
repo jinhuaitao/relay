@@ -22,16 +22,17 @@ import (
 
 func runAgent(name, masterAddr, token string) {
 	// --- 新增：精准探测公网 IPv4 / IPv6 ---
+	// 走 HTTPS：明文 HTTP 会把节点的公网地址暴露给链路上的任何中间人。
 	var publicIPv4, publicIPv6 string
 	client4 := http.Client{Timeout: 3 * time.Second}
-	if resp, err := client4.Get("http://ipv4.icanhazip.com"); err == nil {
+	if resp, err := client4.Get("https://ipv4.icanhazip.com"); err == nil {
 		if b, err := io.ReadAll(resp.Body); err == nil {
 			publicIPv4 = strings.TrimSpace(string(b))
 		}
 		resp.Body.Close()
 	}
 	client6 := http.Client{Timeout: 3 * time.Second}
-	if resp, err := client6.Get("http://ipv6.icanhazip.com"); err == nil {
+	if resp, err := client6.Get("https://ipv6.icanhazip.com"); err == nil {
 		if b, err := io.ReadAll(resp.Body); err == nil {
 			publicIPv6 = strings.TrimSpace(string(b))
 		}
@@ -61,15 +62,23 @@ func runAgent(name, masterAddr, token string) {
 		// 与主控侧对称：开启 keepalive，主控失联时内核能主动探测到
 		enableKeepAlive(conn)
 
-		// 串行化对主控连接的写操作，避免 ticker 与主循环并发写导致数据交错
+		// 串行化对主控连接的写操作，避免 ticker 与主循环并发写导致数据交错。
+		// 返回错误而不是吞掉：主控处于网络黑洞时，写操作会"成功"写进内核缓冲，
+		// 若完全不感知错误，Agent 会误判链路健康，直到 TCP keepalive（60s）
+		// 或内核重传超时（十几分钟）才恢复。调用方据此主动关闭连接触发重连。
 		var masterMu sync.Mutex
-		writeMsg := func(m Message) {
+		writeMsg := func(m Message) error {
 			masterMu.Lock()
 			defer masterMu.Unlock()
-			// 主控侧网络黑洞时写操作会永久阻塞并卡住心跳协程，
-			// 加超时让 Encode 尽快失败，由 decode 分支触发重连
 			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			_ = json.NewEncoder(conn).Encode(m)
+			return json.NewEncoder(conn).Encode(m)
+		}
+
+		// reportTaskError 把本地启动转发任务的失败回传主控，
+		// 让"面板显示运行中、实际没监听"变成一条可检索的系统日志与 TG 告警。
+		reportTaskError := func(taskID string, err error) {
+			log.Printf("转发任务 %s 启动失败: %v", taskID, err)
+			_ = writeMsg(Message{Type: "task_error", Payload: TaskErrorReport{TaskID: taskID, Error: err.Error()}})
 		}
 
 		// --- 新增：开启临时测试端口，供主控测试入站连通性 ---
@@ -89,9 +98,13 @@ func runAgent(name, masterAddr, token string) {
 		// -------------------------------------------------
 
 		// 修改：将 IPv4、IPv6 和 测试端口 一并发送，Payload 类型改为 interface{}
-		writeMsg(Message{Type: "auth", Payload: map[string]interface{}{
+		if err := writeMsg(Message{Type: "auth", Payload: map[string]interface{}{
 			"name": name, "token": token, "ipv4": publicIPv4, "ipv6": publicIPv6, "test_port": testPort, "version": AppVersion,
-		}})
+		}}); err != nil {
+			conn.Close()
+			time.Sleep(3 * time.Second)
+			continue
+		}
 
 		stop := make(chan struct{})
 		go func() {
@@ -118,9 +131,15 @@ func runAgent(name, masterAddr, token string) {
 						return true
 					})
 					if len(reps) > 0 {
-						writeMsg(Message{Type: "stats", Payload: reps})
+						if werr := writeMsg(Message{Type: "stats", Payload: reps}); werr != nil {
+							conn.Close() // 写失败即判定链路已死，交给外层重连
+							return
+						}
 					}
-					writeMsg(Message{Type: "ping", Payload: getSysStatus()})
+					if werr := writeMsg(Message{Type: "ping", Payload: getSysStatus()}); werr != nil {
+						conn.Close()
+						return
+					}
 				case <-h.C:
 					checkTargetHealth(writeMsg)
 				}
@@ -135,7 +154,7 @@ func runAgent(name, masterAddr, token string) {
 				break
 			}
 			if msg.Type == "uninstall" {
-				writeMsg(Message{Type: "uninstalling"})
+				_ = writeMsg(Message{Type: "uninstalling"})
 				doSelfUninstall()
 				return
 			}
@@ -171,13 +190,20 @@ func runAgent(name, masterAddr, token string) {
 								closeFunc.(func())()
 							}
 							activeTasks.Store(t.ID, t)
-							startProxy(t)
+							if err := startProxy(t); err != nil {
+								reportTaskError(t.ID, err)
+							}
 						}
 					} else {
 						agentTraffic.Store(t.ID, &TrafficCounter{})
 						var uz int64 = 0
 						agentUserCounts.Store(t.ID, &uz)
-						startProxy(t)
+						if err := startProxy(t); err != nil {
+							reportTaskError(t.ID, err)
+							// 监听失败时回滚任务记录，否则下一轮推送会认为"任务已存在"
+							// 而跳过重建，这条规则将永久处于"看起来正常但不通"的状态。
+							activeTasks.Delete(t.ID)
+						}
 					}
 				}
 				runningListeners.Range(func(k, v interface{}) bool {
@@ -190,6 +216,7 @@ func runAgent(name, masterAddr, token string) {
 						activeTasks.Delete(k)
 						rrCounters.Delete(k)
 						taskRemaining.Delete(k)
+						ruleLimiters.Delete(k)
 					}
 					return true
 				})
@@ -226,7 +253,7 @@ func doPing(address string) (int64, bool) {
 	return latency, true
 }
 
-func checkTargetHealth(send func(Message)) {
+func checkTargetHealth(send func(Message) error) {
 	var results []HealthReport
 	activeTargets.Range(func(key, value interface{}) bool {
 		checkMode := "tcp"
@@ -291,6 +318,8 @@ func checkTargetHealth(send func(Message)) {
 	})
 
 	if len(results) > 0 {
-		send(Message{Type: "health", Payload: results})
+		if err := send(Message{Type: "health", Payload: results}); err != nil {
+			log.Printf("健康探测结果上报失败: %v", err)
+		}
 	}
 }

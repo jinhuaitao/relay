@@ -90,7 +90,7 @@ func isStateChanging(r *http.Request) bool {
 		return true
 	}
 	switch r.URL.Path {
-	case "/toggle", "/delete", "/reset_traffic", "/delete_agent", "/gen_agent_token":
+	case "/toggle", "/delete", "/reset_traffic", "/delete_agent", "/gen_agent_token", "/logout":
 		return true
 	}
 	return false

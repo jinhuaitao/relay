@@ -19,9 +19,10 @@ GoRelay Pro 的全部实现位于 `internal/app`（单一 `package app`），按
 | | `node_proxy.go` | 转发内核：TCP/UDP 监听、4 种负载均衡选路、令牌桶限速、额度扣减 |
 | `web_` | `web_auth.go` | 登录限速、会话中间件、CSRF/同源校验、GitHub OAuth（state）、2FA |
 | | `web_page.go` | 仪表盘模板渲染 |
-| | `web_rule.go` | 规则增删改查、启停、批量操作、桥端口分配 |
+| | `web_rule.go` | 规则增删改查、启停、批量操作、桥端口分配、入口端口校验 |
 | | `web_settings.go` | 系统设置、数据库快照导出/校验恢复、日志与规则导入导出 |
-| | `web_pwa.go` / `web_assets.go` | PWA 资源服务；go:embed 前端内嵌 |
+| | `web_headers.go` | 统一安全响应头（CSP / X-Frame-Options / HSTS / nosniff） |
+| | `web_pwa.go` / `web_assets.go` / `web_static.go` | PWA 资源；go:embed 前端内嵌；内嵌的 Chart.js / Remixicon 静态资源 |
 | `tg_` | `tg_api.go` | Telegram HTTP 封装：错误检查、长消息分片、编辑失败降级 |
 | | `tg_bot.go` | 内联键盘 Bot 长轮询与交互 |
 | | `tg_backup.go` | 周备份（一致性快照）+ Cloudflare R2 容灾 |
@@ -63,7 +64,20 @@ R2 容灾备份 ───────────┘
 ## 前端
 
 `internal/app/web/` 下的 HTML/JSON/JS 与图标全部经 `go:embed` 编译进二进制，
-运行时不依赖外部文件。仪表盘图表/图标字体来自公共 CDN，离线环境会降级。
+运行时不依赖外部文件。
+
+`internal/app/web/static/` 内嵌了第三方前端依赖（Chart.js、Remix Icon 样式与字体），
+由 `/static/*` 提供。面板不再向任何公共 CDN 请求脚本或样式，离线环境可完整渲染；
+仅字体（Inter / JetBrains Mono）仍可选地从 Google Fonts 加载，失败时回退系统字体。
+
+`web_headers.go` 对所有面板响应统一加 CSP、`X-Frame-Options: DENY`、
+`X-Content-Type-Options: nosniff`、`Referrer-Policy` 与（TLS 下的）HSTS。
+
+## 限速语义
+
+`SpeedLimit` 是**每规则**的总带宽上限：同一条规则的所有连接、两个方向以及
+UDP 报文共用一个令牌桶（`ruleLimiters`，按 task ID 索引）。令牌按 burst 分段申请，
+因此 UDP 的 64KB 大包也能被正确限速。
 
 ## 验证
 

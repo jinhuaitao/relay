@@ -51,6 +51,11 @@ var (
 	dailyTxBuf int64
 	dailyRxBuf int64
 
+	// 最近日志缓存（broadcastLoop 每秒推送用，避免 1Hz 查库）
+	logCacheMu   sync.Mutex
+	logCache     []OpLog
+	logCacheTime time.Time
+
 	// TG 周备份的幂等键（持久化于 settings 表，键名 last_backup_date）
 	lastTgBackupDate string
 

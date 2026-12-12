@@ -12,10 +12,12 @@ import (
 	"fmt"
 	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/acme/autocert"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -135,7 +137,9 @@ func runMaster() {
 	http.HandleFunc("/", authMiddleware(handleDashboard))
 	http.HandleFunc("/ws", authMiddleware(handleWS))
 	http.HandleFunc("/login", handleLogin)
-	http.HandleFunc("/logout", handleLogout)
+	// 登出必须挂在鉴权中间件后面：它虽然只清会话，但"被第三方页面强制登出"
+	// 属于可被利用的 CSRF（配合钓鱼页制造"面板已失效"的错觉）。
+	http.HandleFunc("/logout", authMiddleware(handleLogout))
 	http.HandleFunc("/setup", handleSetup)
 	http.HandleFunc("/add", authMiddleware(handleAddRule))
 	http.HandleFunc("/edit", authMiddleware(handleEditRule))
@@ -167,12 +171,15 @@ func runMaster() {
 	http.HandleFunc("/manifest.json", handleManifest)
 	http.HandleFunc("/sw.js", handleServiceWorker)
 	http.HandleFunc("/icons/", handleIcons)
+	// 内嵌的第三方静态资源（Chart.js / Remixicon），不再走公共 CDN
+	http.HandleFunc("/static/", handleStatic)
 	http.HandleFunc("/icon.svg", handleIcon) // 旧入口，保留兼容
 	http.HandleFunc("/favicon.ico", handleFavicon)
 	http.HandleFunc("/apple-touch-icon.png", handleAppleTouchIcon)
 	http.HandleFunc("/apple-touch-icon-precomposed.png", handleAppleTouchIcon)
 
-	webHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// 所有面板响应统一加安全头（CSP / XFO / HSTS 等），见 web_headers.go。
+	webHandler := securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		pDomain := config.PanelDomain
 		nDomain := config.MasterDomain
@@ -189,7 +196,7 @@ func runMaster() {
 			}
 		}
 		http.DefaultServeMux.ServeHTTP(w, r)
-	})
+	}))
 
 	if isMasterTLS && tlsConfig != nil {
 		displayDomain := panelDomain
@@ -426,18 +433,8 @@ func broadcastLoop() {
 		}
 		mu.Unlock()
 
-		var logData []OpLog
-		if db != nil {
-			lRows, err := db.Query("SELECT time, ip, COALESCE(category,'') AS category, action, msg FROM logs ORDER BY id DESC LIMIT 15")
-			if err == nil {
-				for lRows.Next() {
-					var l OpLog
-					lRows.Scan(&l.Time, &l.IP, &l.Category, &l.Action, &l.Msg)
-					logData = append(logData, l)
-				}
-				lRows.Close()
-			}
-		}
+		// 日志走短 TTL 缓存：1Hz 的 WS 推送不应该每秒占一次唯一的 SQLite 连接
+		logData := recentLogsCached(15)
 
 		var speedTx int64 = 0
 		var speedRx int64 = 0
@@ -536,22 +533,25 @@ func handleAgentConn(conn net.Conn) {
 
 	remoteIP, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
 
-	// --- 新增：智能入站连通性测试 (优先全功能 IPv4，备用全功能 IPv6) ---
+	// --- 智能入站连通性测试 (优先全功能 IPv4，备用全功能 IPv6) ---
+	// 两道闸门：testPort 必须落在合法端口区间；候选地址必须是公网单播地址。
+	// 否则持有合法 token 的节点可以借主控之手探测内网任意 IP:Port（SSRF / 内网扫描）。
 	finalIP := remoteIP
-	if testPort > 0 {
+	if testPort > 0 && testPort <= 65535 {
 		ipv4Ok := false
 		if reportedIPv4 != "" {
-			// 主控尝试连接节点的 IPv4
-			if c, err := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", reportedIPv4, testPort), 2*time.Second); err == nil {
-				c.Close()
+			if !probeTargetAllowed(reportedIPv4) {
+				addSystemLog(remoteIP, "探测拒绝", fmt.Sprintf("节点 %s 汇报的 IPv4 %q 非公网地址，已跳过入站探测", name, reportedIPv4))
+			} else if probeInbound(reportedIPv4, testPort) {
 				ipv4Ok = true
 				finalIP = reportedIPv4
 			}
 		}
 		// 如果 IPv4 连不通 (说明是出栈/NAT)，再去试 IPv6
 		if !ipv4Ok && reportedIPv6 != "" {
-			if c, err := net.DialTimeout("tcp", fmt.Sprintf("[%s]:%d", reportedIPv6, testPort), 2*time.Second); err == nil {
-				c.Close()
+			if !probeTargetAllowed(reportedIPv6) {
+				addSystemLog(remoteIP, "探测拒绝", fmt.Sprintf("节点 %s 汇报的 IPv6 %q 非公网地址，已跳过入站探测", name, reportedIPv6))
+			} else if probeInbound(reportedIPv6, testPort) {
 				finalIP = reportedIPv6
 			}
 		}
@@ -569,19 +569,29 @@ func handleAgentConn(conn net.Conn) {
 
 	// --- 新增：异步获取 IP 地理位置，并转换为 Emoji 国旗 ---
 	go func(ipStr, agentName string) {
+		// 地理位置查询会把节点 IP 交给第三方，允许用环境变量整体关闭
+		if geoLookupDisabled() {
+			return
+		}
 		host := ipStr
 		if h, _, err := net.SplitHostPort(ipStr); err == nil {
 			host = h
 		}
 		host = strings.Trim(host, "[]")
+		if net.ParseIP(host) == nil {
+			return
+		}
 		client := http.Client{Timeout: 3 * time.Second}
-		// 使用免费接口查询 IP 信息
-		if resp, err := client.Get("http://ip-api.com/json/" + host + "?fields=countryCode"); err == nil {
+		// 使用支持 HTTPS 的免费接口查询 IP 所属国家。
+		// （原实现用 ip-api.com 的免费端点，该端点**只支持 HTTP**，
+		//   节点公网 IP 会在链路上明文可见，故改用 ipwho.is。）
+		if resp, err := client.Get("https://ipwho.is/" + host); err == nil {
 			defer resp.Body.Close()
 			var res struct {
-				CountryCode string `json:"countryCode"`
+				Success     bool   `json:"success"`
+				CountryCode string `json:"country_code"`
 			}
-			if json.NewDecoder(resp.Body).Decode(&res) == nil && len(res.CountryCode) == 2 {
+			if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&res) == nil && res.Success && len(res.CountryCode) == 2 {
 				cc := strings.ToUpper(res.CountryCode)
 				// 巧妙利用 Unicode 偏移量将两位字母转为国旗 Emoji (例如 US 会变成 🇺🇸)
 				flag := string([]rune{rune(cc[0]) + 127397, rune(cc[1]) + 127397}) + " " + cc
@@ -613,6 +623,9 @@ func handleAgentConn(conn net.Conn) {
 		if m.Type == "health" {
 			handleHealthReport(m.Payload)
 		}
+		if m.Type == "task_error" {
+			handleTaskError(m.Payload)
+		}
 		if m.Type == "ping" {
 			if status, ok := m.Payload.(string); ok {
 				mu.Lock()
@@ -633,6 +646,45 @@ func handleAgentConn(conn net.Conn) {
 	} else {
 		mu.Unlock()
 	}
+}
+
+// probeInbound 从主控侧发起一次短超时的 TCP 连接，用于验证节点自报地址
+// 是否真的可以被外部接入。调用前必须先用 probeTargetAllowed 校验地址。
+func probeInbound(ip string, port int) bool {
+	addr := net.JoinHostPort(strings.Trim(strings.TrimSpace(ip), "[]"), strconv.Itoa(port))
+	c, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+// handleTaskError 处理 Agent 上报的转发任务启动失败。
+// 这类失败（端口被占用、无权限、地址非法）过去是完全静默的：
+// 面板显示"运行中"，实际端口没有监听。现在至少会落一条系统日志并推送 TG。
+func handleTaskError(payload interface{}) {
+	d, _ := json.Marshal(payload)
+	var rep TaskErrorReport
+	if json.Unmarshal(d, &rep) != nil || rep.TaskID == "" {
+		return
+	}
+
+	rid := strings.TrimSuffix(strings.TrimSuffix(rep.TaskID, "_entry"), "_exit")
+	note := rid
+	mu.Lock()
+	for i := range rules {
+		if rules[i].ID == rid {
+			note = rules[i].Note
+			break
+		}
+	}
+	mu.Unlock()
+
+	addSystemLog("Agent", "转发任务失败",
+		fmt.Sprintf("规则【%s】任务 %s 启动失败: %s", note, rep.TaskID, rep.Error))
+	sendTelegram(fmt.Sprintf("⚠️ <b>转发任务启动失败</b>\n\n规则：【%s】\n任务：<code>%s</code>\n原因：<code>%s</code>",
+		tgEscape(note), tgEscape(rep.TaskID), tgEscape(rep.Error)))
 }
 
 func handleStatsReport(payload interface{}) {

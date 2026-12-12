@@ -22,8 +22,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-<link href="https://cdn.jsdelivr.net/npm/remixicon@3.5.0/fonts/remixicon.css" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<link href="/static/remixicon.css" rel="stylesheet">
+<script src="/static/chart.umd.js"></script>
 <script>
     (function () {
         try {
@@ -2136,6 +2136,18 @@ tbody tr { transition: background .16s ease; }
         ];
     }
 
+    /* HTML 转义：所有插入 innerHTML 的动态数据都必须先过这里。
+       规则备注、节点名、日志正文都来自服务端，直接拼接会形成存储型 XSS
+       （例如规则备注写 <img src=x onerror=...>，查看日志时即执行）。 */
+    function esc(s) {
+        return String(s == null ? '' : s)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
     function formatBytes(b) {
         if (!b || b <= 0) return "0 B";
         var u = 1024, i = Math.floor(Math.log(b) / Math.log(u));
@@ -2348,11 +2360,11 @@ tbody tr { transition: background .16s ease; }
         var ip = el.dataset.ip || '';
         var agent = el.dataset.agent || '';
         if (showIp) {
-            el.innerHTML = '<i class="ri-server-line"></i><span>' + agent + '</span>';
+            el.innerHTML = '<i class="ri-server-line"></i><span>' + esc(agent) + '</span>';
             el.classList.remove('is-ip');
             el.dataset.showIp = 'false';
         } else {
-            el.innerHTML = '<i class="ri-links-line"></i><span>' + ip + '</span>';
+            el.innerHTML = '<i class="ri-links-line"></i><span>' + esc(ip) + '</span>';
             el.classList.add('is-ip');
             el.dataset.showIp = 'true';
             copyText(ip);
@@ -2563,7 +2575,7 @@ tbody tr { transition: background .16s ease; }
     }
 
     function updateAgent(name) {
-        showConfirm('更新节点', '确定要远程更新节点 <b>' + name + '</b> 吗？', 'warning', function () {
+        showConfirm('更新节点', '确定要远程更新节点 <b>' + esc(name) + '</b> 吗？', 'warning', function () {
             fetch('/update_agent?name=' + name, { method: 'POST' }).then(function (r) {
                 if (r.ok) showToast('更新指令已发送', 'success'); else showToast('发送失败', 'warn');
             });
@@ -2584,7 +2596,7 @@ tbody tr { transition: background .16s ease; }
     }
 
     function delAgent(name) {
-        showConfirm('卸载节点', '节点 <b>' + name + '</b> 将执行自毁并断开连接，确定吗？', 'danger', function () {
+        showConfirm('卸载节点', '节点 <b>' + esc(name) + '</b> 将执行自毁并断开连接，确定吗？', 'danger', function () {
             location.href = '/delete_agent?name=' + name;
         });
     }
@@ -2713,11 +2725,11 @@ tbody tr { transition: background .16s ease; }
         logs.forEach(function (l) {
             var cat = l.category || 'system';
             if (filter !== 'all' && cat !== filter) return;
-            html += '<tr><td class="mono" style="color:var(--text-3);font-size:11.5px">' + l.time + '</td>' +
-                '<td class="mono" style="font-size:12px">' + l.ip + '</td>' +
-                '<td><span class="badge cat-' + cat + '">' + logCategoryLabel(cat) + '</span></td>' +
-                '<td><span class="badge neutral">' + l.action + '</span></td>' +
-                '<td style="color:var(--text-2)">' + l.msg + '</td></tr>';
+            html += '<tr><td class="mono" style="color:var(--text-3);font-size:11.5px">' + esc(l.time) + '</td>' +
+                '<td class="mono" style="font-size:12px">' + esc(l.ip) + '</td>' +
+                '<td><span class="badge cat-' + esc(cat) + '">' + logCategoryLabel(cat) + '</span></td>' +
+                '<td><span class="badge neutral">' + esc(l.action) + '</span></td>' +
+                '<td style="color:var(--text-2)">' + esc(l.msg) + '</td></tr>';
         });
         if (html === '') html = '<tr><td colspan="5" style="text-align:center;color:var(--text-3);padding:28px">该分类下暂无日志</td></tr>';
         tbody.innerHTML = html;
@@ -3060,13 +3072,13 @@ tbody tr { transition: background .16s ease; }
                                 row.className = 'rule-row';
                                 row.setAttribute('data-group', r.group || '');
                                 row.innerHTML =
-                                    '<td><div class="rule-name">' + (r.name || '未命名') + '</div>' +
-                                    '<div class="rule-id">' + r.id.substring(0, 8) + '…</div></td>' +
-                                    '<td><div class="spark-cell"><div class="mini-chart-container"><canvas id="chart-tx-' + r.id + '"></canvas></div>' +
-                                    '<span class="speed-text" style="color:var(--brand-strong)" id="text-tx-' + r.id + '">0 B/s</span></div></td>' +
-                                    '<td><div class="spark-cell"><div class="mini-chart-container"><canvas id="chart-rx-' + r.id + '"></canvas></div>' +
-                                    '<span class="speed-text" style="color:var(--accent-strong)" id="text-rx-' + r.id + '">0 B/s</span></div></td>' +
-                                    '<td class="mono" style="font-weight:600" id="text-total-' + r.id + '">' + formatBytes(r.total) + '</td>';
+                                    '<td><div class="rule-name">' + esc(r.name || '未命名') + '</div>' +
+                                    '<div class="rule-id">' + esc(String(r.id).substring(0, 8)) + '…</div></td>' +
+                                    '<td><div class="spark-cell"><div class="mini-chart-container"><canvas id="chart-tx-' + esc(r.id) + '"></canvas></div>' +
+                                    '<span class="speed-text" style="color:var(--brand-strong)" id="text-tx-' + esc(r.id) + '">0 B/s</span></div></td>' +
+                                    '<td><div class="spark-cell"><div class="mini-chart-container"><canvas id="chart-rx-' + esc(r.id) + '"></canvas></div>' +
+                                    '<span class="speed-text" style="color:var(--accent-strong)" id="text-rx-' + esc(r.id) + '">0 B/s</span></div></td>' +
+                                    '<td class="mono" style="font-weight:600" id="text-total-' + esc(r.id) + '">' + formatBytes(r.total) + '</td>';
                             } else {
                                 var tTx = document.getElementById('text-tx-' + r.id);
                                 if (tTx) tTx.innerText = formatSpeed(stx);
@@ -3121,7 +3133,7 @@ tbody tr { transition: background .16s ease; }
                         if (lat) {
                             if (r.status) {
                                 var latColor = r.latency > 150 ? 'var(--warn-text)' : 'var(--ok-text)';
-                                lat.innerHTML = '<i class="ri-pulse-line"></i> <span style="color:' + latColor + ';font-weight:600">' + r.latency + ' ms</span>';
+                                lat.innerHTML = '<i class="ri-pulse-line"></i> <span style="color:' + latColor + ';font-weight:600">' + Number(r.latency) + ' ms</span>';
                             } else {
                                 lat.innerHTML = '<i class="ri-alert-line"></i> <span style="color:var(--danger-text)">检测失败</span>';
                             }
