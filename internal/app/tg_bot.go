@@ -280,6 +280,7 @@ func startTgBotLoop() {
 						tx += r.TotalTx
 						rx += r.TotalRx
 					}
+					// 节点列表包含历史离线节点，在线数需单独统计
 					onlineCount := 0
 					for _, a := range agents {
 						if a.IsOnline {
@@ -333,8 +334,8 @@ func startTgBotLoop() {
 						reply += fmt.Sprintf(" ├ 🔵 <code>MEM: %5.1f%% [%s]</code>\n", mem, makeAestheticBar(mem, "━", "─"))
 						reply += fmt.Sprintf(" └ 🟡 <code>DSK: %5.1f%% [%s]</code>\n\n", dsk, makeAestheticBar(dsk, "━", "─"))
 					}
-					if len(agents) == 0 {
-						reply += "⚠️ <i>暂无节点在线</i>\n\n"
+					if len(sortedAgents) == 0 {
+						reply += "⚠️ <i>暂无已接入节点</i>\n\n"
 					}
 					mu.Unlock()
 

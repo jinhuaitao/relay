@@ -203,6 +203,78 @@ func TestPruneExpiredSessions(t *testing.T) {
 	}
 }
 
+// TestOfflineAgentsPersistAcrossReload 验证节点离线后不会从列表消失：
+// 断线只标记离线、持久化记录在重启/重载后以离线身份恢复，只有显式卸载才删除。
+func TestOfflineAgentsPersistAcrossReload(t *testing.T) {
+	newTestDB(t)
+	snapshotConfig(t)
+
+	mu.Lock()
+	oldAgents := agents
+	agents = make(map[string]*AgentInfo)
+	mu.Unlock()
+	t.Cleanup(func() {
+		mu.Lock()
+		agents = oldAgents
+		mu.Unlock()
+	})
+
+	// 节点接入并落库
+	mu.Lock()
+	agents["node-a"] = &AgentInfo{
+		Name: "node-a", RemoteIP: "203.0.113.5", Region: "🇺🇸 US",
+		Version: "v1.0.0", SysStatus: "CPU:12|MEM:30|DSK:40", IsOnline: true,
+	}
+	upsertAgentRecordNoLock(agents["node-a"])
+	// 断线：仅标记离线，不删除
+	agents["node-a"].IsOnline = false
+	upsertAgentRecordNoLock(agents["node-a"])
+	mu.Unlock()
+
+	// 模拟 Master 重启：内存清空后从数据库加载
+	mu.Lock()
+	agents = make(map[string]*AgentInfo)
+	mu.Unlock()
+	loadConfig()
+
+	mu.Lock()
+	a, ok := agents["node-a"]
+	mu.Unlock()
+	if !ok {
+		t.Fatal("offline agent must survive reload")
+	}
+	if a.IsOnline {
+		t.Error("restored agent must be offline")
+	}
+	if a.RemoteIP != "203.0.113.5" || a.Region != "🇺🇸 US" || a.Version != "v1.0.0" {
+		t.Errorf("restored agent metadata mismatch: %+v", a)
+	}
+
+	// 重载不能覆盖当前在线连接
+	mu.Lock()
+	a.IsOnline = true
+	mu.Unlock()
+	loadConfig()
+	mu.Lock()
+	if !agents["node-a"].IsOnline {
+		t.Error("reload must not overwrite live agent state")
+	}
+	mu.Unlock()
+
+	// 显式卸载后记录彻底删除
+	mu.Lock()
+	delete(agents, "node-a")
+	mu.Unlock()
+	deleteAgentRecord("node-a")
+	loadConfig()
+	mu.Lock()
+	_, exists := agents["node-a"]
+	mu.Unlock()
+	if exists {
+		t.Error("uninstalled agent must not come back after reload")
+	}
+}
+
 func TestGithubLoginIssuesState(t *testing.T) {
 	snapshotConfig(t)
 	mu.Lock()

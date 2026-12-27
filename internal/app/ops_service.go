@@ -179,7 +179,10 @@ func setupSignalHandler() {
 		log.Println("📢 正在安全关闭服务...")
 		mu.Lock()
 		for _, a := range agents {
-			a.Conn.Close()
+			// 持久化加载的离线节点没有活动连接，必须判空
+			if a.Conn != nil {
+				a.Conn.Close()
+			}
 		}
 		saveConfigNoLock()
 		mu.Unlock()

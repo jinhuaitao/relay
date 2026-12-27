@@ -17,12 +17,8 @@ import (
 func handleDashboard(w http.ResponseWriter, r *http.Request) {
 	mu.Lock()
 	al := make([]*AgentInfo, 0)
-	onlineAgents := 0
 	for _, a := range agents {
 		al = append(al, a)
-		if a.IsOnline {
-			onlineAgents++
-		}
 	}
 	sort.Slice(al, func(i, j int) bool {
 		t1 := config.AgentAddTimes[al[i].Name]
@@ -36,11 +32,18 @@ func handleDashboard(w http.ResponseWriter, r *http.Request) {
 	for _, r := range rules {
 		totalTraffic += (r.TotalTx + r.TotalRx)
 	}
+	// agents 中保留历史离线节点，KPI 的「在线节点」只统计真正在线的
+	onlineAgents := 0
+	for _, a := range al {
+		if a.IsOnline {
+			onlineAgents++
+		}
+	}
 	displayRules := make([]LogicalRule, len(rules))
 	for i, r := range rules {
 		displayRules[i] = r
 		// 根据节点名称查找当前真实的入口 IP
-		if a, ok := agents[r.EntryAgent]; ok {
+		if a, ok := agents[r.EntryAgent]; ok && a.IsOnline {
 			rip := a.RemoteIP
 			if strings.Contains(rip, ":") && !strings.Contains(rip, "[") {
 				rip = "[" + rip + "]" // 处理 IPv6

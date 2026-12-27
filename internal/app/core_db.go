@@ -56,6 +56,15 @@ CREATE TABLE IF NOT EXISTS daily_stats (
     tx INTEGER DEFAULT 0,
     rx INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS agents (
+    name TEXT PRIMARY KEY,
+    remote_ip TEXT DEFAULT '',
+    region TEXT DEFAULT '',
+    version TEXT DEFAULT '',
+    sys_status TEXT DEFAULT '',
+    last_seen INTEGER DEFAULT 0,
+    created_at INTEGER DEFAULT 0
+);
 `
 
 func initDB() {

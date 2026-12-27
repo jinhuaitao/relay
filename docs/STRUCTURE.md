@@ -11,7 +11,7 @@ GoRelay Pro 的全部实现位于 `internal/app`（单一 `package app`），按
 | | `core_types.go` | 规则、节点、控制消息、报表等数据结构；Agent 连接写串行化 |
 | | `core_globals.go` | 进程级全局状态（DB 句柄、配置、运行时表、会话） |
 | | `core_db.go` | SQLite 建表、WAL 参数、增量迁移 |
-| | `core_config.go` | 配置加载/持久化（单行 upsert + 流量列增量刷新）、日志清理、已登记离线节点恢复、过期会话回收 |
+| | `core_config.go` | 配置加载/持久化（单行 upsert + 流量列增量刷新）、日志清理、已知节点加载与持久化、过期会话回收 |
 | | `core_utils.go` | UUID/盐/bcrypt 口令、可信代理客户端 IP、操作日志、版本比较 |
 | | `core_sysinfo.go` | Linux /proc CPU/内存/磁盘采集 |
 | `master_` | `master_core.go` | 主控：autocert TLS、监听、Agent 认证与生命周期、统计/健康处理、WebSocket 广播、路由注册 |

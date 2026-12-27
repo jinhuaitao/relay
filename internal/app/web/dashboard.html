@@ -1486,8 +1486,8 @@ tbody tr { transition: background .16s ease; }
             <div class="card">
                 <div class="card-head">
                     <div>
-                        <h3><i class="ri-server-line"></i> 在线节点</h3>
-                        <div class="card-sub">节点资源占用与版本信息实时上报；节点离线后会保留在此并标记「离线」</div>
+                        <h3><i class="ri-server-line"></i> 节点列表</h3>
+                        <div class="card-sub">已接入节点实时状态；离线节点会保留在列表中并标记为离线</div>
                     </div>
                     <div class="card-tools">
                         <button class="btn warning sm" onclick="updateAllAgents()" title="远程更新全部在线节点"><i class="ri-rocket-line"></i> 全部更新</button>
@@ -1515,7 +1515,7 @@ tbody tr { transition: background .16s ease; }
                                 <td><div class="rule-name">{{.Name}}</div></td>
                                 <td><span class="chip plain">{{if .Region}}{{.Region}}{{else}}未知区域{{end}}</span></td>
                                 <td><span class="chip">{{if .Version}}{{.Version}}{{else}}—{{end}}</span></td>
-                                <td><span class="chip clickable" onclick="copyText('{{.RemoteIP}}')" title="点击复制">{{if .RemoteIP}}{{.RemoteIP}}{{else}}—{{end}}</span></td>
+                                <td><span class="chip clickable" onclick="copyText('{{.RemoteIP}}')" title="点击复制">{{.RemoteIP}}</span></td>
                                 <td id="sys-status-{{.Name}}">
                                     <div style="display:flex;flex-direction:column;gap:7px">
                                         <div style="display:flex;align-items:center;gap:8px">
@@ -2768,8 +2768,8 @@ tbody tr { transition: background .16s ease; }
     }
 
     function delAgent(name) {
-        showConfirm('卸载节点', '节点 <b>' + esc(name) + '</b> 将从列表移除并吊销凭证；若在线会执行自毁并断开连接，确定吗？', 'danger', function () {
-            location.href = '/delete_agent?name=' + encodeURIComponent(name);
+        showConfirm('卸载节点', '节点 <b>' + esc(name) + '</b> 将执行自毁并断开连接，确定吗？', 'danger', function () {
+            location.href = '/delete_agent?name=' + name;
         });
     }
 

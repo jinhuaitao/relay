@@ -107,8 +107,8 @@ func handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 	mu.Lock()
 	agent, ok := agents[name]
 	mu.Unlock()
-	if !ok {
-		http.Error(w, "Agent not found", 404)
+	if !ok || !agent.IsOnline {
+		http.Error(w, "Agent offline", 404)
 		return
 	}
 	agent.sendMessage(Message{Type: "upgrade"})

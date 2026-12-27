@@ -1,4 +1,4 @@
-// config.go — 配置持久化：加载/保存、日志清理、离线节点回收
+// config.go — 配置持久化：加载/保存、日志清理、已知节点加载
 //
 // 由原单文件 main.go（AppVersion v3.3.6）按职责拆分而来，
 // 代码逻辑、执行顺序与对外行为完全未改动（同一 package main）。
@@ -10,6 +10,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func loadConfig() {
@@ -73,28 +74,6 @@ func loadConfig() {
 
 	if config.AgentTokens == nil {
 		config.AgentTokens = make(map[string]string)
-	}
-
-	// 恢复已添加过的节点为离线占位：配置里留有凭证或添加时间的节点，
-	// 即使主控重启、节点尚未重连，也要保留在节点列表中显示"离线"。
-	if agents == nil {
-		agents = make(map[string]*AgentInfo)
-	}
-	knownAgents := make(map[string]bool)
-	for name := range config.AgentTokens {
-		if name != "" {
-			knownAgents[name] = true
-		}
-	}
-	for name := range config.AgentAddTimes {
-		if name != "" {
-			knownAgents[name] = true
-		}
-	}
-	for name := range knownAgents {
-		if _, ok := agents[name]; !ok {
-			agents[name] = &AgentInfo{Name: name, Region: "🌍 --", IsOnline: false}
-		}
 	}
 
 	// 恢复 TG 周备份幂等键，保证进程重启后不会在同一周重复备份
@@ -163,6 +142,10 @@ func loadConfig() {
 			_, _ = db.Exec("INSERT OR IGNORE INTO rule_groups (name, created_at) VALUES (?, strftime('%s','now'))", g)
 		}
 	}
+
+	// 加载历史上接入过的节点：重启/恢复后仍保留在节点列表中，统一显示为离线，
+	// 直到节点重新连接。调用方持有 mu。
+	loadAgentsNoLock()
 }
 
 // saveConfig 由流量脏标记定时触发：只更新流量与告警列。
@@ -292,5 +275,58 @@ func cleanOldLogs() {
 	}
 }
 
-// 离线节点不再自动回收：节点断线后保留在 agents 表中显示"离线"，
-// 仅在管理员点击"卸载节点"（handleDeleteAgent）时删除。
+// loadAgentsNoLock 把持久化的已知节点加载进 agents 表，全部标记为离线。
+// 已存在于内存中的节点（例如配置恢复时的在线连接）保持不变。调用方必须持有 mu。
+func loadAgentsNoLock() {
+	if db == nil {
+		return
+	}
+	rows, err := db.Query("SELECT name, COALESCE(remote_ip,''), COALESCE(region,''), COALESCE(version,''), COALESCE(sys_status,'') FROM agents")
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, ip, region, ver, sys string
+		if err := rows.Scan(&name, &ip, &region, &ver, &sys); err != nil || name == "" {
+			continue
+		}
+		if _, exists := agents[name]; exists {
+			continue
+		}
+		agents[name] = &AgentInfo{
+			Name:      name,
+			RemoteIP:  ip,
+			Region:    region,
+			Version:   ver,
+			SysStatus: sys,
+			IsOnline:  false,
+		}
+	}
+}
+
+// upsertAgentRecordNoLock 持久化节点基础信息（不含在线状态，在线状态以内存连接为准）。
+// 调用方必须持有 mu。
+func upsertAgentRecordNoLock(a *AgentInfo) {
+	if db == nil || a == nil || a.Name == "" {
+		return
+	}
+	now := time.Now().Unix()
+	_, _ = db.Exec(`INSERT INTO agents (name, remote_ip, region, version, sys_status, last_seen, created_at)
+		VALUES (?,?,?,?,?,?,?)
+		ON CONFLICT(name) DO UPDATE SET
+			remote_ip=excluded.remote_ip,
+			region=excluded.region,
+			version=excluded.version,
+			sys_status=excluded.sys_status,
+			last_seen=excluded.last_seen`,
+		a.Name, a.RemoteIP, a.Region, a.Version, a.SysStatus, now, now)
+}
+
+// deleteAgentRecord 仅用于面板上显式「卸载节点」时彻底移除记录。
+func deleteAgentRecord(name string) {
+	if db == nil || name == "" {
+		return
+	}
+	_, _ = db.Exec("DELETE FROM agents WHERE name = ?", name)
+}

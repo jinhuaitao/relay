@@ -32,8 +32,6 @@ func runMaster() {
 				saveConfig()
 			}
 			cleanOldLogs()
-			// 不再回收离线节点：节点断线后应保留在节点列表中显示"离线"，
-			// 只有管理员点击"卸载节点"才会彻底移除。
 			pruneExpiredSessions()
 			if db != nil {
 				db.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
@@ -565,10 +563,18 @@ func handleAgentConn(conn net.Conn) {
 
 	mu.Lock()
 	if old, exists := agents[name]; exists {
-		old.Conn.Close()
+		if old.Conn != nil {
+			old.Conn.Close()
+		}
 	}
-	// 初始化为获取中
-	agents[name] = &AgentInfo{Name: name, RemoteIP: remoteIP, Conn: conn, ConnectedAt: time.Now(), IsOnline: true, Version: reportedVersion, Region: "🌍 --"}
+	// 初始化为获取中；同一 IP 重连时沿用已解析的区域，避免面板国旗闪烁
+	region := "🌍 --"
+	if old, exists := agents[name]; exists && old.Region != "" && old.RemoteIP == remoteIP {
+		region = old.Region
+	}
+	agents[name] = &AgentInfo{Name: name, RemoteIP: remoteIP, Conn: conn, ConnectedAt: time.Now(), IsOnline: true, Version: reportedVersion, Region: region}
+	// 节点一旦接入即写入持久化表：之后即使离线或 Master 重启，也保留在节点列表中显示离线
+	upsertAgentRecordNoLock(agents[name])
 	mu.Unlock()
 
 	// --- 新增：异步获取 IP 地理位置，并转换为 Emoji 国旗 ---
@@ -602,6 +608,7 @@ func handleAgentConn(conn net.Conn) {
 				mu.Lock()
 				if a, ok := agents[agentName]; ok {
 					a.Region = flag
+					upsertAgentRecordNoLock(a)
 				}
 				mu.Unlock()
 			}
@@ -642,7 +649,8 @@ func handleAgentConn(conn net.Conn) {
 	}
 	mu.Lock()
 	if curr, ok := agents[name]; ok && curr.Conn == conn {
-		curr.IsOnline = false // <--- 修改这里：不删除，仅标记离线
+		curr.IsOnline = false // 不删除，仅标记离线，节点列表中保留并显示「离线」
+		upsertAgentRecordNoLock(curr)
 		mu.Unlock()
 		sendTelegram(fmt.Sprintf("🔴 节点下线通知\n名称: %s", tgEscape(name)))
 		// === 新增：将节点下线事件写入系统日志 ===

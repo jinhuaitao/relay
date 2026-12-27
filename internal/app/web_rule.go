@@ -338,21 +338,9 @@ func handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		delete(agents, name) // 点击卸载时才彻底删除
 	}
-	// 同步吊销节点凭证与添加时间：否则重启后 loadConfig 会把它重新恢复为离线节点，
-	// 旧节点也可能拿着未失效的 token 再次接入。
-	credentialsChanged := false
-	if _, ok := config.AgentTokens[name]; ok {
-		delete(config.AgentTokens, name)
-		credentialsChanged = true
-	}
-	if _, ok := config.AgentAddTimes[name]; ok {
-		delete(config.AgentAddTimes, name)
-		credentialsChanged = true
-	}
-	if credentialsChanged {
-		saveSettingsNoLock()
-	}
 	mu.Unlock()
+	// 同步删除持久化记录，避免 Master 重启后已卸载的节点又以「离线」身份出现
+	deleteAgentRecord(name)
 	// 网络写放在锁外：黑洞节点最多阻塞本请求 10 秒（写超时），不会冻住全局 mu
 	if target != nil {
 		target.sendMessage(Message{Type: "uninstall"})
