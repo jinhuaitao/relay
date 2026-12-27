@@ -17,8 +17,12 @@ import (
 func handleDashboard(w http.ResponseWriter, r *http.Request) {
 	mu.Lock()
 	al := make([]*AgentInfo, 0)
+	onlineAgents := 0
 	for _, a := range agents {
 		al = append(al, a)
+		if a.IsOnline {
+			onlineAgents++
+		}
 	}
 	sort.Slice(al, func(i, j int) bool {
 		t1 := config.AgentAddTimes[al[i].Name]
@@ -114,6 +118,7 @@ func handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 	data := struct {
 		Agents         []*AgentInfo
+		OnlineAgents   int
 		Rules          []LogicalRule
 		Logs           []OpLog
 		Groups         []string
@@ -131,6 +136,7 @@ func handleDashboard(w http.ResponseWriter, r *http.Request) {
 		DailyStatsJSON template.JS
 	}{
 		Agents:         al,
+		OnlineAgents:   onlineAgents,
 		Rules:          displayRules,
 		Logs:           displayLogs,
 		Groups:         groups,

@@ -75,6 +75,28 @@ func loadConfig() {
 		config.AgentTokens = make(map[string]string)
 	}
 
+	// 恢复已添加过的节点为离线占位：配置里留有凭证或添加时间的节点，
+	// 即使主控重启、节点尚未重连，也要保留在节点列表中显示"离线"。
+	if agents == nil {
+		agents = make(map[string]*AgentInfo)
+	}
+	knownAgents := make(map[string]bool)
+	for name := range config.AgentTokens {
+		if name != "" {
+			knownAgents[name] = true
+		}
+	}
+	for name := range config.AgentAddTimes {
+		if name != "" {
+			knownAgents[name] = true
+		}
+	}
+	for name := range knownAgents {
+		if _, ok := agents[name]; !ok {
+			agents[name] = &AgentInfo{Name: name, Region: "🌍 --", IsOnline: false}
+		}
+	}
+
 	// 恢复 TG 周备份幂等键，保证进程重启后不会在同一周重复备份
 	lastTgBackupDate = ""
 	if err := db.QueryRow("SELECT value FROM settings WHERE key = 'last_backup_date'").Scan(&lastTgBackupDate); err != nil {
@@ -270,19 +292,5 @@ func cleanOldLogs() {
 	}
 }
 
-// pruneOfflineAgents 清理离线且无规则引用的 Agent，避免 agents map 无界增长。
-// 仍被规则引用的离线 Agent 保留（用于面板展示"离线"状态）。
-func pruneOfflineAgents() {
-	mu.Lock()
-	defer mu.Unlock()
-	used := make(map[string]bool)
-	for _, r := range rules {
-		used[r.EntryAgent] = true
-		used[r.ExitAgent] = true
-	}
-	for name, a := range agents {
-		if !a.IsOnline && !used[name] {
-			delete(agents, name)
-		}
-	}
-}
+// 离线节点不再自动回收：节点断线后保留在 agents 表中显示"离线"，
+// 仅在管理员点击"卸载节点"（handleDeleteAgent）时删除。

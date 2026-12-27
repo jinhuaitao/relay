@@ -32,7 +32,8 @@ func runMaster() {
 				saveConfig()
 			}
 			cleanOldLogs()
-			pruneOfflineAgents()
+			// 不再回收离线节点：节点断线后应保留在节点列表中显示"离线"，
+			// 只有管理员点击"卸载节点"才会彻底移除。
 			pruneExpiredSessions()
 			if db != nil {
 				db.Exec("PRAGMA wal_checkpoint(TRUNCATE);")

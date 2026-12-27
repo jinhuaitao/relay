@@ -280,7 +280,13 @@ func startTgBotLoop() {
 						tx += r.TotalTx
 						rx += r.TotalRx
 					}
-					reply := fmt.Sprintf("📊 <b>系统实时状态</b>\n\n🌐 总中继流量: <b>%s</b>\n🔌 在线节点数: <b>%d</b>\n📜 转发规则数: <b>%d</b>\n\n--- 探针状态 ---\n", formatBytes(tx+rx), len(agents), len(rules))
+					onlineCount := 0
+					for _, a := range agents {
+						if a.IsOnline {
+							onlineCount++
+						}
+					}
+					reply := fmt.Sprintf("📊 <b>系统实时状态</b>\n\n🌐 总中继流量: <b>%s</b>\n🔌 在线节点数: <b>%d</b>\n📜 转发规则数: <b>%d</b>\n\n--- 探针状态 ---\n", formatBytes(tx+rx), onlineCount, len(rules))
 
 					// === 新增 TG 节点排序逻辑 ===
 					var sortedAgents []*AgentInfo
