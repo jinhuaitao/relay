@@ -17,6 +17,7 @@ var (
 	config           AppConfig
 	agents           = make(map[string]*AgentInfo)
 	rules            = make([]LogicalRule, 0)
+	ruleGroups       []string
 	mu               sync.Mutex
 	runningListeners sync.Map
 	activeTasks      sync.Map

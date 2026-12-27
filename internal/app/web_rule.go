@@ -123,6 +123,11 @@ func handleAddRule(w http.ResponseWriter, r *http.Request) {
 	}
 	entryAgent := strings.TrimSpace(r.FormValue("entry_agent"))
 	exitAgent := strings.TrimSpace(r.FormValue("exit_agent"))
+	group, err := normalizeGroupName(r.FormValue("group"))
+	if err != nil {
+		writeRuleError(w, err.Error())
+		return
+	}
 
 	mu.Lock()
 	entryPort, err := validateEntryPort(entryAgent, r.FormValue("entry_port"), usedEndpointsNoLock(""))
@@ -137,9 +142,13 @@ func handleAddRule(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "无可用桥端口（20000-49999 已全部占用）", http.StatusInternalServerError)
 		return
 	}
+	// 规则填写了尚未登记的分组时自动补录，保证下拉框与分组管理能看到它
+	if group != "" {
+		registerGroupNoLock(group)
+	}
 	rules = append(rules, LogicalRule{
 		ID:           generateUUID(),
-		Group:        r.FormValue("group"),
+		Group:        group,
 		Note:         r.FormValue("note"),
 		EntryAgent:   entryAgent,
 		EntryPort:    entryPort,
@@ -168,6 +177,11 @@ func handleEditRule(w http.ResponseWriter, r *http.Request) {
 		lbStrategy = "random"
 	}
 	entryAgent := strings.TrimSpace(r.FormValue("entry_agent"))
+	group, err := normalizeGroupName(r.FormValue("group"))
+	if err != nil {
+		writeRuleError(w, err.Error())
+		return
+	}
 
 	mu.Lock()
 	entryPort, err := validateEntryPort(entryAgent, r.FormValue("entry_port"), usedEndpointsNoLock(id))
@@ -178,7 +192,10 @@ func handleEditRule(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range rules {
 		if rules[i].ID == id {
-			rules[i].Group = r.FormValue("group")
+			if group != "" {
+				registerGroupNoLock(group)
+			}
+			rules[i].Group = group
 			rules[i].Note = r.FormValue("note")
 			rules[i].EntryAgent = entryAgent
 			rules[i].EntryPort = entryPort

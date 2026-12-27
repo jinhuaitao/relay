@@ -46,6 +46,11 @@ func handleDashboard(w http.ResponseWriter, r *http.Request) {
 			displayRules[i].EntryIP = "离线"
 		}
 	}
+	groups := listGroupsNoLock()
+	groupCounts := make(map[string]int, len(groups))
+	for _, r := range rules {
+		groupCounts[r.Group]++
+	}
 	mu.Unlock()
 
 	sort.Slice(displayRules, func(i, j int) bool {
@@ -111,6 +116,8 @@ func handleDashboard(w http.ResponseWriter, r *http.Request) {
 		Agents         []*AgentInfo
 		Rules          []LogicalRule
 		Logs           []OpLog
+		Groups         []string
+		GroupCounts    map[string]int
 		User           string
 		DownloadURL    string
 		TotalTraffic   int64
@@ -122,7 +129,24 @@ func handleDashboard(w http.ResponseWriter, r *http.Request) {
 		Ports          []string
 		Version        string
 		DailyStatsJSON template.JS
-	}{al, displayRules, displayLogs, conf.WebUser, DownloadURL, totalTraffic, conf.MasterDomain, conf.PanelDomain, conf, conf.TwoFAEnabled, isMasterTLS, cleanPorts, AppVersion, template.JS(string(dsBytes))}
+	}{
+		Agents:         al,
+		Rules:          displayRules,
+		Logs:           displayLogs,
+		Groups:         groups,
+		GroupCounts:    groupCounts,
+		User:           conf.WebUser,
+		DownloadURL:    DownloadURL,
+		TotalTraffic:   totalTraffic,
+		MasterDomain:   conf.MasterDomain,
+		PanelDomain:    conf.PanelDomain,
+		Config:         conf,
+		TwoFA:          conf.TwoFAEnabled,
+		IsTLS:          isMasterTLS,
+		Ports:          cleanPorts,
+		Version:        AppVersion,
+		DailyStatsJSON: template.JS(string(dsBytes)),
+	}
 
 	t := template.New("dash").Funcs(template.FuncMap{
 		"formatBytes": formatBytes,

@@ -468,6 +468,13 @@ tbody tr:hover td { background: var(--surface-2); }
 .group-header:hover td { background: var(--surface-3); color: var(--text); }
 .group-icon { display: inline-block; transition: transform 0.22s cubic-bezier(0.4, 0, 0.2, 1); margin-right: 6px; vertical-align: -1px; }
 .group-collapsed .group-icon { transform: rotate(-90deg); }
+.group-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+.group-title { display: inline-flex; align-items: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-count { margin-left: 7px; padding: 1px 6px; border-radius: 999px; background: var(--surface-3); color: var(--text-3); font-size: 10px; font-weight: 600; letter-spacing: 0; }
+.group-actions { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.group-action { border: none; background: transparent; color: var(--text-3); cursor: pointer; padding: 3px 6px; border-radius: 6px; font-size: 13px; line-height: 1; transition: background .15s, color .15s; }
+.group-action:hover { background: var(--surface-3); color: var(--text); }
+.group-action.danger:hover { color: var(--danger-text); }
 
 /* 表格内元素 */
 .rule-name { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; margin-bottom: 3px; }
@@ -1234,9 +1241,20 @@ tbody tr { transition: background .16s ease; }
                             {{if ne .Group $currentGroup}}
                             <tr class="group-header" onclick="toggleGroup(this)" data-group="{{.Group}}">
                                 <td colspan="4">
-                                    <i class="ri-arrow-down-s-line group-icon"></i>
-                                    <i class="ri-folder-3-line" style="margin-right:5px;opacity:.75"></i>
-                                    {{if .Group}}{{.Group}}{{else}}默认分组{{end}}
+                                    <div class="group-head">
+                                        <span class="group-title">
+                                            <i class="ri-arrow-down-s-line group-icon"></i>
+                                            <i class="ri-folder-3-line" style="margin-right:5px;opacity:.75"></i>
+                                            {{if .Group}}{{.Group}}{{else}}默认分组{{end}}
+                                            <span class="group-count">{{index $.GroupCounts .Group}} 条</span>
+                                        </span>
+                                        {{if .Group}}
+                                        <span class="group-actions">
+                                            <button type="button" class="group-action" data-group="{{.Group}}" onclick="event.stopPropagation();renameGroup(this)" title="重命名分组"><i class="ri-edit-line"></i></button>
+                                            <button type="button" class="group-action danger" data-group="{{.Group}}" onclick="event.stopPropagation();deleteGroup(this)" title="删除分组"><i class="ri-delete-bin-line"></i></button>
+                                        </span>
+                                        {{end}}
+                                    </div>
                                 </td>
                             </tr>
                             {{$currentGroup = .Group}}
@@ -1279,6 +1297,7 @@ tbody tr { transition: background .16s ease; }
                     <div class="select-wrap">
                         <select id="groupFilter" onchange="handleGroupSelect(this)">
                             <option value="">全部分组</option>
+                            {{range .Groups}}<option value="{{.}}">{{.}}</option>{{end}}
                             <option value="__NEW__">+ 新建分组</option>
                         </select>
                         <i class="ri-arrow-down-s-line"></i>
@@ -1328,9 +1347,20 @@ tbody tr { transition: background .16s ease; }
                         {{if ne .Group $currentGroup}}
                             <tr class="group-header" onclick="toggleGroup(this)" data-group="{{.Group}}">
                                 <td colspan="6">
-                                    <i class="ri-arrow-down-s-line group-icon"></i>
-                                    <i class="ri-folder-3-line" style="margin-right:5px;opacity:.75"></i>
-                                    {{if .Group}}{{.Group}}{{else}}默认分组{{end}}
+                                    <div class="group-head">
+                                        <span class="group-title">
+                                            <i class="ri-arrow-down-s-line group-icon"></i>
+                                            <i class="ri-folder-3-line" style="margin-right:5px;opacity:.75"></i>
+                                            {{if .Group}}{{.Group}}{{else}}默认分组{{end}}
+                                            <span class="group-count">{{index $.GroupCounts .Group}} 条</span>
+                                        </span>
+                                        {{if .Group}}
+                                        <span class="group-actions">
+                                            <button type="button" class="group-action" data-group="{{.Group}}" onclick="event.stopPropagation();renameGroup(this)" title="重命名分组"><i class="ri-edit-line"></i></button>
+                                            <button type="button" class="group-action danger" data-group="{{.Group}}" onclick="event.stopPropagation();deleteGroup(this)" title="删除分组"><i class="ri-delete-bin-line"></i></button>
+                                        </span>
+                                        {{end}}
+                                    </div>
                                 </td>
                             </tr>
                             {{$currentGroup = .Group}}
@@ -1866,8 +1896,10 @@ tbody tr { transition: background .16s ease; }
                 <div class="field">
                     <label>分组</label>
                     <div class="select-wrap">
-                        <select name="group" id="add_group_select">
+                        <select name="group" id="add_group_select" onchange="handleRuleGroupSelect(this)">
                             <option value="">默认分组</option>
+                            {{range .Groups}}<option value="{{.}}">{{.}}</option>{{end}}
+                            <option value="__NEW__">+ 新建分组…</option>
                         </select>
                         <i class="ri-arrow-down-s-line"></i>
                     </div>
@@ -1950,7 +1982,7 @@ tbody tr { transition: background .16s ease; }
             <div class="form-grid">
                 <div class="field">
                     <label>分组</label>
-                    <div class="select-wrap"><select name="group" id="e_group"><option value="">默认分组</option></select><i class="ri-arrow-down-s-line"></i></div>
+                    <div class="select-wrap"><select name="group" id="e_group" onchange="handleRuleGroupSelect(this)"><option value="">默认分组</option>{{range .Groups}}<option value="{{.}}">{{.}}</option>{{end}}<option value="__NEW__">+ 新建分组…</option></select><i class="ri-arrow-down-s-line"></i></div>
                 </div>
                 <div class="field">
                     <label>备注名称</label>
@@ -2202,13 +2234,13 @@ tbody tr { transition: background .16s ease; }
     }
     function closeConfirm() { closeModal('confirmModal'); }
 
-    function showInput(title, msg, placeholder) {
+    function showInput(title, msg, placeholder, defaultValue) {
         return new Promise(function (resolve) {
             document.getElementById('i_title').innerText = title;
             document.getElementById('i_msg').innerHTML = msg;
             var inputEl = document.getElementById('i_input');
             inputEl.placeholder = placeholder;
-            inputEl.value = '';
+            inputEl.value = defaultValue || '';
             var btnConfirm = document.getElementById('i_btn_confirm');
             var btnCancel = document.getElementById('i_btn_cancel');
             var cleanup = function () {
@@ -2284,10 +2316,12 @@ tbody tr { transition: background .16s ease; }
     function toggleGroup(header) {
         var isCollapsed = header.classList.contains('group-collapsed');
         var group = header.getAttribute('data-group');
-        document.querySelectorAll('.group-header[data-group="' + group + '"]').forEach(function (h) {
-            setGroupState(h, isCollapsed);
+        Array.prototype.forEach.call(document.querySelectorAll('.group-header'), function (h) {
+            if (h.getAttribute('data-group') === group) setGroupState(h, isCollapsed);
         });
-        var collapsed = JSON.parse(localStorage.getItem('collapsed_groups') || '[]');
+        var collapsed = [];
+        try { collapsed = JSON.parse(localStorage.getItem('collapsed_groups') || '[]'); } catch (e) { collapsed = []; }
+        if (!Array.isArray(collapsed)) collapsed = [];
         if (isCollapsed) collapsed = collapsed.filter(function (i) { return i !== group; });
         else if (collapsed.indexOf(group) < 0) collapsed.push(group);
         localStorage.setItem('collapsed_groups', JSON.stringify(collapsed));
@@ -2303,7 +2337,7 @@ tbody tr { transition: background .16s ease; }
             rows.forEach(function (r) { r.style.display = 'none'; });
         } else {
             header.classList.remove('group-collapsed');
-            rows.forEach(function (r) { r.style.display = 'table-row'; });
+            rows.forEach(function (r) { r.style.display = ruleMatchesFilter(r) ? '' : 'none'; });
         }
     }
 
@@ -2374,7 +2408,11 @@ tbody tr { transition: background .16s ease; }
     /* ============================================================
        规则增删改
        ============================================================ */
-    function openAddModal() { openModal('addRuleModal'); }
+    function openAddModal() {
+        var sel = document.getElementById('add_group_select');
+        if (sel) { sel.value = ''; sel.dataset.prev = ''; }
+        openModal('addRuleModal');
+    }
     function closeAddModal() { closeModal('addRuleModal'); }
     function closeEdit() { closeModal('editModal'); }
 
@@ -2382,6 +2420,7 @@ tbody tr { transition: background .16s ease; }
         if (group && group !== '') addGroupToUI(group);
         document.getElementById('e_id').value = id;
         document.getElementById('e_group').value = group;
+        document.getElementById('e_group').dataset.prev = group || '';
         document.getElementById('e_note').value = note;
         document.getElementById('e_entry').value = entry;
         document.getElementById('e_eport').value = eport;
@@ -2399,59 +2438,192 @@ tbody tr { transition: background .16s ease; }
     function toggleRule(id) { location.href = '/toggle?id=' + id; }
     function resetTraffic(id) { showConfirm('重置流量', '确定要将这条规则的流量统计清零吗？', 'warning', function () { location.href = '/reset_traffic?id=' + id; }); }
 
-    var dynamicGroups = new Set();
+    /* ---- 分组管理：新建 / 重命名 / 删除 ---- */
+    function groupOptionExists(name) {
+        return Array.prototype.some.call(document.querySelectorAll('#groupFilter option, #add_group_select option, #e_group option'), function (o) {
+            return o.value === name;
+        });
+    }
+
+    function ensureGroupOption(sel, g) {
+        if (!sel || !g) return;
+        var exists = Array.prototype.some.call(sel.options, function (o) { return o.value === g; });
+        if (exists) return;
+        var opt = document.createElement('option');
+        opt.value = g; opt.text = g;
+        var newOpt = sel.querySelector('option[value="__NEW__"]');
+        if (newOpt) sel.insertBefore(opt, newOpt); else sel.appendChild(opt);
+    }
+
+    function addGroupToUI(g) {
+        g = (g || '').trim();
+        if (!g || g === '__NEW__') return;
+        ensureGroupOption(document.getElementById('groupFilter'), g);
+        ensureGroupOption(document.getElementById('add_group_select'), g);
+        ensureGroupOption(document.getElementById('e_group'), g);
+    }
+
+    function validateGroupInput(val) {
+        val = (val || '').trim();
+        if (!val) { showToast('分组名称不能为空', 'warn'); return null; }
+        if (Array.from(val).length > 32) { showToast('分组名称最多 32 个字符', 'warn'); return null; }
+        if (val === '默认分组' || val === '全部分组' || val === '__NEW__') { showToast('该名称为系统保留名称，请换一个', 'warn'); return null; }
+        return val;
+    }
+
+    function postGroupAction(url, params) {
+        var fd = new URLSearchParams();
+        Object.keys(params).forEach(function (k) { fd.append(k, params[k]); });
+        return fetch(url, {
+            method: 'POST',
+            body: fd,
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+        }).then(function (r) { return r.json(); });
+    }
+
+    // 弹出输入框 -> 校验 -> 落库 -> 同步所有下拉框，返回新分组名（取消/失败返回 null）
+    function createGroupFlow() {
+        return showInput('新建分组', '输入新分组名称，用于归类转发规则（最多 32 个字符）', '例如：香港节点').then(function (val) {
+            if (val === null) return null;
+            val = validateGroupInput(val);
+            if (!val) return null;
+            if (groupOptionExists(val)) {
+                addGroupToUI(val);
+                showToast('分组已存在，已直接选用', 'info');
+                return val;
+            }
+            return postGroupAction('/group/add', { name: val }).then(function (d) {
+                if (d && d.success) {
+                    addGroupToUI(d.group || val);
+                    showToast('分组已创建', 'success');
+                    return d.group || val;
+                }
+                // 并发下被其他页面先创建：当作已存在直接选用
+                if (d && d.error && d.error.indexOf('已存在') >= 0) {
+                    addGroupToUI(val);
+                    return val;
+                }
+                showToast((d && d.error) || '创建分组失败', 'warn');
+                return null;
+            }).catch(function () {
+                showToast('创建分组失败，请检查网络', 'warn');
+                return null;
+            });
+        });
+    }
 
     function handleGroupSelect(sel) {
         if (sel.value === '__NEW__') {
-            showInput('新建分组', '输入新分组名称，用于归类转发规则', '例如：香港节点').then(function (val) {
-                if (val && val.trim() !== '') {
-                    addGroupToUI(val.trim());
-                    sel.value = val.trim();
-                    filterRules();
+            var prev = sel.dataset.prev || '';
+            sel.value = prev;
+            createGroupFlow().then(function (g) {
+                if (g) {
+                    sel.value = g;
+                    sel.dataset.prev = g;
                 } else {
-                    sel.value = '';
-                    filterRules();
+                    sel.value = prev;
                 }
+                filterRules();
             });
         } else {
+            sel.dataset.prev = sel.value;
             filterRules();
         }
     }
 
-    function filterRules() {
-        var term = document.getElementById('ruleSearch') ? document.getElementById('ruleSearch').value.toLowerCase() : '';
-        var grp = document.getElementById('groupFilter') ? document.getElementById('groupFilter').value : '';
-        document.querySelectorAll('.rule-row').forEach(function (row) {
-            var text = row.innerText.toLowerCase();
-            var rowGrp = row.getAttribute('data-group') || '';
-            var matchSearch = text.indexOf(term) >= 0;
-            var matchGrp = (grp === '' || grp === '__NEW__' || rowGrp === grp);
-            row.style.display = (matchSearch && matchGrp) ? '' : 'none';
+    function handleRuleGroupSelect(sel) {
+        if (sel.value === '__NEW__') {
+            var prev = sel.dataset.prev || '';
+            sel.value = prev;
+            createGroupFlow().then(function (g) {
+                if (g) {
+                    sel.value = g;
+                    sel.dataset.prev = g;
+                } else {
+                    sel.value = prev;
+                }
+            });
+        } else {
+            sel.dataset.prev = sel.value;
+        }
+    }
+
+    function renameGroup(btn) {
+        var oldName = btn.getAttribute('data-group');
+        showInput('重命名分组', '修改后组内规则会一并归入新分组', '输入新的分组名称', oldName).then(function (val) {
+            if (val === null) return;
+            val = validateGroupInput(val);
+            if (!val || val === oldName) return;
+            postGroupAction('/group/rename', { old: oldName, new: val }).then(function (d) {
+                if (d && d.success) {
+                    showToast('分组已重命名', 'success');
+                    setTimeout(function () { location.reload(); }, 600);
+                } else {
+                    showToast((d && d.error) || '重命名失败', 'warn');
+                }
+            }).catch(function () { showToast('重命名失败，请检查网络', 'warn'); });
         });
     }
 
-    function addGroupToUI(g) {
-        if (!g || dynamicGroups.has(g) || g === 'INIT_h7&^') return;
-        dynamicGroups.add(g);
-        var filterEl = document.getElementById('groupFilter');
-        if (filterEl) {
-            var divider = filterEl.querySelector('option[disabled]');
-            var opt1 = document.createElement('option');
-            opt1.value = g; opt1.text = g;
-            if (divider) filterEl.insertBefore(opt1, divider); else filterEl.appendChild(opt1);
-        }
-        var addSel = document.getElementById('add_group_select');
-        if (addSel) { var opt2 = document.createElement('option'); opt2.value = g; opt2.text = g; addSel.appendChild(opt2); }
-        var editSel = document.getElementById('e_group');
-        if (editSel) { var opt3 = document.createElement('option'); opt3.value = g; opt3.text = g; editSel.appendChild(opt3); }
+    function deleteGroup(btn) {
+        var name = btn.getAttribute('data-group');
+        showConfirm('删除分组', '删除分组「' + esc(name) + '」后，组内规则会移入「默认分组」，规则本身不会被删除。确定继续吗？', 'warning', function () {
+            postGroupAction('/group/delete', { name: name }).then(function (d) {
+                if (d && d.success) {
+                    showToast('分组已删除', 'success');
+                    setTimeout(function () { location.reload(); }, 600);
+                } else {
+                    showToast((d && d.error) || '删除失败', 'warn');
+                }
+            }).catch(function () { showToast('删除失败，请检查网络', 'warn'); });
+        });
+    }
+
+    function ruleMatchesFilter(row) {
+        var term = document.getElementById('ruleSearch') ? document.getElementById('ruleSearch').value.trim().toLowerCase() : '';
+        var grp = document.getElementById('groupFilter') ? document.getElementById('groupFilter').value : '';
+        var text = row.innerText.toLowerCase();
+        var rowGrp = row.getAttribute('data-group') || '';
+        var matchSearch = text.indexOf(term) >= 0;
+        var matchGrp = (grp === '' || grp === '__NEW__' || rowGrp === grp);
+        return matchSearch && matchGrp;
+    }
+
+    function filterRules() {
+        var term = document.getElementById('ruleSearch') ? document.getElementById('ruleSearch').value.trim() : '';
+        var grp = document.getElementById('groupFilter') ? document.getElementById('groupFilter').value : '';
+        var noFilter = (term === '' && (grp === '' || grp === '__NEW__'));
+        var visibleGroups = {};
+        document.querySelectorAll('.rule-row').forEach(function (row) {
+            var show = ruleMatchesFilter(row);
+            row.style.display = show ? '' : 'none';
+            if (show) visibleGroups[row.getAttribute('data-group') || ''] = true;
+        });
+        document.querySelectorAll('.group-header').forEach(function (h) {
+            var g = h.getAttribute('data-group') || '';
+            h.style.display = visibleGroups[g] ? '' : 'none';
+            // 清空筛选时恢复折叠状态；筛选态下展开匹配项
+            if (noFilter) {
+                var collapsed = h.classList.contains('group-collapsed');
+                document.querySelectorAll('.rule-row').forEach(function (r) {
+                    if ((r.getAttribute('data-group') || '') === g) r.style.display = collapsed ? 'none' : '';
+                });
+            }
+        });
     }
 
     document.addEventListener('DOMContentLoaded', function () {
-        var collapsed = JSON.parse(localStorage.getItem('collapsed_groups') || '[]');
-        collapsed.forEach(function (g) {
-            document.querySelectorAll('.group-header[data-group="' + g + '"]').forEach(function (h) { setGroupState(h, false); });
+        var collapsed = [];
+        try { collapsed = JSON.parse(localStorage.getItem('collapsed_groups') || '[]'); } catch (e) { collapsed = []; }
+        if (!Array.isArray(collapsed)) collapsed = [];
+        Array.prototype.forEach.call(document.querySelectorAll('.group-header'), function (h) {
+            if (collapsed.indexOf(h.getAttribute('data-group')) >= 0) setGroupState(h, false);
         });
         document.querySelectorAll('.rule-row').forEach(function (r) { addGroupToUI(r.getAttribute('data-group')); });
+        ['groupFilter', 'add_group_select', 'e_group'].forEach(function (id) {
+            var el = document.getElementById(id);
+            if (el) el.dataset.prev = el.value || '';
+        });
         if (typeof checkUpdate === 'function') checkUpdate();
         updateColorThemeCards();
         updateModeButtons();

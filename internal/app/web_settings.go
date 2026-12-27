@@ -350,6 +350,14 @@ func handleImportRules(w http.ResponseWriter, r *http.Request) {
 		importedRules[i].EntryPort = port
 		usedEndpoints[endpointKey(importedRules[i].EntryAgent, port)] = true
 		usedPorts[port] = true
+
+		// 分组名同样需要规范化，避免导入文件带入空白/保留名/控制字符
+		group, gerr := normalizeGroupName(importedRules[i].Group)
+		if gerr != nil {
+			json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "导入文件校验失败: " + gerr.Error()})
+			return
+		}
+		importedRules[i].Group = group
 	}
 	for i := range importedRules {
 		bp := importedRules[i].BridgePort
@@ -366,6 +374,12 @@ func handleImportRules(w http.ResponseWriter, r *http.Request) {
 
 	mu.Lock()
 	rules = importedRules
+	// 导入规则中出现的分组同步登记到分组表，保证分组筛选与新建分组可用
+	for _, r := range rules {
+		if r.Group != "" {
+			registerGroupNoLock(r.Group)
+		}
+	}
 	saveConfigNoLock()
 	mu.Unlock()
 

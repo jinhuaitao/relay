@@ -93,7 +93,6 @@ func loadConfig() {
 	rules = []LogicalRule{}
 	rRows, err := db.Query("SELECT id, group_name, note, entry_agent, entry_port, exit_agent, target_ip, target_port, protocol, bridge_port, traffic_limit, disabled, speed_limit, total_tx, total_rx, lb_strategy, alert_80, alert_95, alert_100 FROM rules")
 	if err == nil {
-		defer rRows.Close()
 		for rRows.Next() {
 			var r LogicalRule
 			var d, a80, a95, a100 int
@@ -103,6 +102,43 @@ func loadConfig() {
 			r.Alert95 = (a95 == 1)
 			r.Alert100 = (a100 == 1)
 			rules = append(rules, r)
+		}
+		rRows.Close()
+	}
+
+	// 加载分组表；旧版本数据中只存在于 rules.group_name 的分组在下方自动补录。
+	ruleGroups = []string{}
+	if gRows, err := db.Query("SELECT name FROM rule_groups ORDER BY created_at ASC, name ASC"); err == nil {
+		for gRows.Next() {
+			var name string
+			if err := gRows.Scan(&name); err == nil {
+				g, gerr := normalizeGroupName(name)
+				if gerr != nil || g == "" {
+					continue
+				}
+				if !groupExistsNoLock(g) {
+					ruleGroups = append(ruleGroups, g)
+				}
+			}
+		}
+		gRows.Close()
+	}
+	// 规则里引用但分组表中没有的分组：补录并持久化，保证升级后已有分组不丢失。
+	for i := range rules {
+		g, err := normalizeGroupName(rules[i].Group)
+		if err != nil {
+			// 历史脏数据（超长/保留名等）：归入默认分组，避免展示与操作异常
+			rules[i].Group = ""
+			upsertRuleNoLock(rules[i])
+			continue
+		}
+		if g != rules[i].Group {
+			rules[i].Group = g
+			upsertRuleNoLock(rules[i])
+		}
+		if g != "" && !groupExistsNoLock(g) {
+			ruleGroups = append(ruleGroups, g)
+			_, _ = db.Exec("INSERT OR IGNORE INTO rule_groups (name, created_at) VALUES (?, strftime('%s','now'))", g)
 		}
 	}
 }

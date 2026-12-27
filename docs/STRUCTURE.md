@@ -20,6 +20,7 @@ GoRelay Pro 的全部实现位于 `internal/app`（单一 `package app`），按
 | `web_` | `web_auth.go` | 登录限速、会话中间件、CSRF/同源校验、GitHub OAuth（state）、2FA |
 | | `web_page.go` | 仪表盘模板渲染 |
 | | `web_rule.go` | 规则增删改查、启停、批量操作、桥端口分配、入口端口校验 |
+| | `web_group.go` | 规则分组：名称规范化与保留名校验、分组表持久化、新建/重命名/删除接口 |
 | | `web_settings.go` | 系统设置、数据库快照导出/校验恢复、日志与规则导入导出 |
 | | `web_headers.go` | 统一安全响应头（CSP / X-Frame-Options / HSTS / nosniff） |
 | | `web_pwa.go` / `web_assets.go` / `web_static.go` | PWA 资源；go:embed 前端内嵌；内嵌的 Chart.js / Remixicon 静态资源 |
@@ -60,6 +61,18 @@ TG 周备份 / 手动备份 ──┼─► snapshotDB()（VACUUM INTO 一致性
 R2 容灾备份 ───────────┘
 恢复 /upload_config ──► 临时文件 + quick_check + 必需表校验 ──► 替换运行库
 ```
+
+### 分组
+
+```
+规则表单 / 筛选器「+ 新建分组」 ──► /group/add     ──► rule_groups 表 + 内存 ruleGroups
+分组标题重命名 / 删除           ──► /group/rename  ──► 同步迁移 rules.group_name
+                                └─► /group/delete  ──► 组内规则回落默认分组（group_name=''）
+```
+
+分组名在写入前统一规范化（裁剪空白、≤32 字符、禁止控制字符与保留名，查重忽略大小写）；
+加载配置时会把旧数据中只存在于 `rules.group_name` 的分组自动补录进 `rule_groups`，
+仪表盘下拉框展示「持久化分组 ∪ 规则引用的分组」，空分组也会保留。
 
 ## 前端
 

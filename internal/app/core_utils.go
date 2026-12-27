@@ -266,7 +266,7 @@ func categorizeLog(action string) string {
 		return "login"
 	case strings.Contains(action, "上线") || strings.Contains(action, "下线") || strings.Contains(action, "节点") || strings.Contains(action, "卸载"):
 		return "node"
-	case strings.Contains(action, "规则") || strings.Contains(action, "流量"):
+	case strings.Contains(action, "规则") || strings.Contains(action, "流量") || strings.Contains(action, "分组"):
 		return "rule"
 	case strings.Contains(action, "配置") || strings.Contains(action, "设置"):
 		return "config"
