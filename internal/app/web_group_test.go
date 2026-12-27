@@ -239,12 +239,25 @@ func TestDashboardRendersGroupControls(t *testing.T) {
 	for _, want := range []string{
 		`<option value="空分组">空分组</option>`,
 		`data-group="香港节点"`,
-		`renameGroup(this)`,
-		`deleteGroup(this)`,
+		`id="groupManageModal"`,
+		`openGroupManage()`,
+		`gmRenameGroup(this)`,
+		`gmDeleteGroup(this)`,
 		`1 条`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("仪表盘缺少预期内容: %s", want)
+		}
+	}
+	// 分组的新建/删除入口已统一收进「分组管理」弹窗，不再散落在各下拉框与分组标题里
+	for _, gone := range []string{
+		`handleRuleGroupSelect(this)`,
+		`+ 新建分组`,
+		`event.stopPropagation();renameGroup(this)`,
+		`event.stopPropagation();deleteGroup(this)`,
+	} {
+		if strings.Contains(body, gone) {
+			t.Errorf("仪表盘不应再包含旧入口: %s", gone)
 		}
 	}
 }

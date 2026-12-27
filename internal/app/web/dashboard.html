@@ -831,6 +831,16 @@ input:disabled { opacity: 0.65; cursor: not-allowed; }
 .dialog-actions { display: flex; gap: 10px; margin-top: 22px; }
 .dialog-actions .btn { flex: 1; height: 42px; }
 .dialog-body { margin-top: 18px; }
+.group-manage-add { display: flex; gap: 8px; margin-bottom: 14px; }
+.group-manage-add input { flex: 1; min-width: 0; }
+.gm-list { display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow-y: auto; }
+.gm-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+.gm-info { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gm-info > i { color: var(--brand); font-size: 16px; flex: 0 0 auto; }
+.gm-name { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gm-count { font-size: 11px; color: var(--text-3); flex: 0 0 auto; }
+.gm-actions { display: flex; gap: 6px; flex: 0 0 auto; }
+.gm-empty { padding: 18px; text-align: center; color: var(--text-3); font-size: 12.5px; border: 1px dashed var(--line); border-radius: 12px; }
 
 .toast {
     position: fixed; left: 50%; bottom: 28px; z-index: 2000;
@@ -1248,12 +1258,6 @@ tbody tr { transition: background .16s ease; }
                                             {{if .Group}}{{.Group}}{{else}}默认分组{{end}}
                                             <span class="group-count">{{index $.GroupCounts .Group}} 条</span>
                                         </span>
-                                        {{if .Group}}
-                                        <span class="group-actions">
-                                            <button type="button" class="group-action" data-group="{{.Group}}" onclick="event.stopPropagation();renameGroup(this)" title="重命名分组"><i class="ri-edit-line"></i></button>
-                                            <button type="button" class="group-action danger" data-group="{{.Group}}" onclick="event.stopPropagation();deleteGroup(this)" title="删除分组"><i class="ri-delete-bin-line"></i></button>
-                                        </span>
-                                        {{end}}
                                     </div>
                                 </td>
                             </tr>
@@ -1295,13 +1299,13 @@ tbody tr { transition: background .16s ease; }
                         <input type="text" id="ruleSearch" placeholder="搜索名称、节点或端口…" onkeyup="filterRules()">
                     </div>
                     <div class="select-wrap">
-                        <select id="groupFilter" onchange="handleGroupSelect(this)">
+                        <select id="groupFilter" onchange="filterRules()">
                             <option value="">全部分组</option>
                             {{range .Groups}}<option value="{{.}}">{{.}}</option>{{end}}
-                            <option value="__NEW__">+ 新建分组</option>
                         </select>
                         <i class="ri-arrow-down-s-line"></i>
                     </div>
+                    <button class="btn secondary" onclick="openGroupManage()"><i class="ri-folder-settings-line"></i> 分组管理</button>
                 </div>
                 <button class="btn" onclick="openAddModal()"><i class="ri-add-line"></i> 添加规则</button>
             </div>
@@ -1354,12 +1358,6 @@ tbody tr { transition: background .16s ease; }
                                             {{if .Group}}{{.Group}}{{else}}默认分组{{end}}
                                             <span class="group-count">{{index $.GroupCounts .Group}} 条</span>
                                         </span>
-                                        {{if .Group}}
-                                        <span class="group-actions">
-                                            <button type="button" class="group-action" data-group="{{.Group}}" onclick="event.stopPropagation();renameGroup(this)" title="重命名分组"><i class="ri-edit-line"></i></button>
-                                            <button type="button" class="group-action danger" data-group="{{.Group}}" onclick="event.stopPropagation();deleteGroup(this)" title="删除分组"><i class="ri-delete-bin-line"></i></button>
-                                        </span>
-                                        {{end}}
                                     </div>
                                 </td>
                             </tr>
@@ -1896,10 +1894,9 @@ tbody tr { transition: background .16s ease; }
                 <div class="field">
                     <label>分组</label>
                     <div class="select-wrap">
-                        <select name="group" id="add_group_select" onchange="handleRuleGroupSelect(this)">
+                        <select name="group" id="add_group_select">
                             <option value="">默认分组</option>
                             {{range .Groups}}<option value="{{.}}">{{.}}</option>{{end}}
-                            <option value="__NEW__">+ 新建分组…</option>
                         </select>
                         <i class="ri-arrow-down-s-line"></i>
                     </div>
@@ -1982,7 +1979,7 @@ tbody tr { transition: background .16s ease; }
             <div class="form-grid">
                 <div class="field">
                     <label>分组</label>
-                    <div class="select-wrap"><select name="group" id="e_group" onchange="handleRuleGroupSelect(this)"><option value="">默认分组</option>{{range .Groups}}<option value="{{.}}">{{.}}</option>{{end}}<option value="__NEW__">+ 新建分组…</option></select><i class="ri-arrow-down-s-line"></i></div>
+                    <div class="select-wrap"><select name="group" id="e_group"><option value="">默认分组</option>{{range .Groups}}<option value="{{.}}">{{.}}</option>{{end}}</select><i class="ri-arrow-down-s-line"></i></div>
                 </div>
                 <div class="field">
                     <label>备注名称</label>
@@ -2046,6 +2043,49 @@ tbody tr { transition: background .16s ease; }
                 <button class="btn"><i class="ri-check-line"></i> 保存修改</button>
             </div>
         </form>
+    </div>
+</div>
+
+<!-- ===================== 弹窗：分组管理 ===================== -->
+<div id="groupManageModal" class="modal">
+    <div class="modal-content" style="max-width:520px">
+        <span class="close-modal" onclick="closeGroupManage()"><i class="ri-close-line"></i></span>
+        <div class="modal-head">
+            <div class="modal-icon"><i class="ri-folder-settings-line"></i></div>
+            <div>
+                <h3>分组管理</h3>
+                <p>在这里统一添加、重命名或删除分组；删除分组后组内规则会移入默认分组</p>
+            </div>
+        </div>
+
+        <div class="group-manage-add">
+            <input id="gm_new_name" placeholder="输入新分组名称（最多 32 个字符）" maxlength="32" onkeydown="if(event.key==='Enter'){event.preventDefault();gmAddGroup();}">
+            <button type="button" class="btn" id="gm_add_btn" onclick="gmAddGroup()"><i class="ri-add-line"></i> 添加分组</button>
+        </div>
+
+        <div class="gm-list" id="gm_list">
+            <div class="gm-row">
+                <div class="gm-info">
+                    <i class="ri-folder-3-line"></i>
+                    <span class="gm-name">默认分组</span>
+                    <span class="gm-count">{{index .GroupCounts ""}} 条规则</span>
+                </div>
+                <span class="chip plain">系统默认</span>
+            </div>
+            {{range .Groups}}
+            <div class="gm-row" data-group="{{.}}">
+                <div class="gm-info">
+                    <i class="ri-folder-3-line"></i>
+                    <span class="gm-name">{{.}}</span>
+                    <span class="gm-count">{{index $.GroupCounts .}} 条规则</span>
+                </div>
+                <div class="gm-actions">
+                    <button type="button" class="btn secondary sm" data-group="{{.}}" onclick="gmRenameGroup(this)"><i class="ri-edit-line"></i> 重命名</button>
+                    <button type="button" class="btn secondary sm" data-group="{{.}}" style="color:var(--danger-text)" onclick="gmDeleteGroup(this)"><i class="ri-delete-bin-line"></i> 删除</button>
+                </div>
+            </div>
+            {{end}}
+        </div>
     </div>
 </div>
 
@@ -2481,74 +2521,98 @@ tbody tr { transition: background .16s ease; }
         }).then(function (r) { return r.json(); });
     }
 
-    // 弹出输入框 -> 校验 -> 落库 -> 同步所有下拉框，返回新分组名（取消/失败返回 null）
-    function createGroupFlow() {
-        return showInput('新建分组', '输入新分组名称，用于归类转发规则（最多 32 个字符）', '例如：香港节点').then(function (val) {
-            if (val === null) return null;
-            val = validateGroupInput(val);
-            if (!val) return null;
-            if (groupOptionExists(val)) {
-                addGroupToUI(val);
-                showToast('分组已存在，已直接选用', 'info');
-                return val;
-            }
-            return postGroupAction('/group/add', { name: val }).then(function (d) {
-                if (d && d.success) {
-                    addGroupToUI(d.group || val);
-                    showToast('分组已创建', 'success');
-                    return d.group || val;
-                }
-                // 并发下被其他页面先创建：当作已存在直接选用
-                if (d && d.error && d.error.indexOf('已存在') >= 0) {
-                    addGroupToUI(val);
-                    return val;
-                }
-                showToast((d && d.error) || '创建分组失败', 'warn');
-                return null;
-            }).catch(function () {
-                showToast('创建分组失败，请检查网络', 'warn');
-                return null;
-            });
+    /* ---- 分组管理弹窗：统一处理添加 / 重命名 / 删除 ---- */
+    function openGroupManage() {
+        openModal('groupManageModal');
+        var inp = document.getElementById('gm_new_name');
+        if (inp) setTimeout(function () { inp.focus(); }, 120);
+    }
+    function closeGroupManage() { closeModal('groupManageModal'); }
+
+    function gmGroupExists(name) {
+        return Array.prototype.some.call(document.querySelectorAll('#gm_list .gm-row[data-group]'), function (r) {
+            return r.getAttribute('data-group') === name;
         });
     }
 
-    function handleGroupSelect(sel) {
-        if (sel.value === '__NEW__') {
-            var prev = sel.dataset.prev || '';
-            sel.value = prev;
-            createGroupFlow().then(function (g) {
-                if (g) {
-                    sel.value = g;
-                    sel.dataset.prev = g;
-                } else {
-                    sel.value = prev;
-                }
-                filterRules();
-            });
-        } else {
-            sel.dataset.prev = sel.value;
-            filterRules();
-        }
+    // 在弹窗列表末尾追加一个分组行（无需刷新页面）
+    function gmAppendRow(name) {
+        name = (name || '').trim();
+        if (!name || name === '__NEW__' || gmGroupExists(name)) return;
+        var list = document.getElementById('gm_list');
+        if (!list) return;
+        var empty = document.getElementById('gm_empty');
+        if (empty) empty.remove();
+
+        var row = document.createElement('div');
+        row.className = 'gm-row';
+        row.setAttribute('data-group', name);
+
+        var info = document.createElement('div');
+        info.className = 'gm-info';
+        var ic = document.createElement('i');
+        ic.className = 'ri-folder-3-line';
+        var nm = document.createElement('span');
+        nm.className = 'gm-name';
+        nm.textContent = name;
+        var ct = document.createElement('span');
+        ct.className = 'gm-count';
+        ct.textContent = '0 条规则';
+        info.appendChild(ic); info.appendChild(nm); info.appendChild(ct);
+
+        var acts = document.createElement('div');
+        acts.className = 'gm-actions';
+        var rb = document.createElement('button');
+        rb.type = 'button'; rb.className = 'btn secondary sm';
+        rb.setAttribute('data-group', name);
+        rb.innerHTML = '<i class="ri-edit-line"></i> 重命名';
+        rb.onclick = function () { gmRenameGroup(rb); };
+        var db = document.createElement('button');
+        db.type = 'button'; db.className = 'btn secondary sm';
+        db.style.color = 'var(--danger-text)';
+        db.setAttribute('data-group', name);
+        db.innerHTML = '<i class="ri-delete-bin-line"></i> 删除';
+        db.onclick = function () { gmDeleteGroup(db); };
+        acts.appendChild(rb); acts.appendChild(db);
+
+        row.appendChild(info); row.appendChild(acts);
+        list.appendChild(row);
     }
 
-    function handleRuleGroupSelect(sel) {
-        if (sel.value === '__NEW__') {
-            var prev = sel.dataset.prev || '';
-            sel.value = prev;
-            createGroupFlow().then(function (g) {
-                if (g) {
-                    sel.value = g;
-                    sel.dataset.prev = g;
-                } else {
-                    sel.value = prev;
-                }
-            });
-        } else {
-            sel.dataset.prev = sel.value;
+    function gmAddGroup() {
+        var inp = document.getElementById('gm_new_name');
+        if (!inp) return;
+        var val = validateGroupInput(inp.value);
+        if (!val) return;
+        if (gmGroupExists(val) || groupOptionExists(val)) {
+            showToast('分组已存在', 'info');
+            return;
         }
+        var btn = document.getElementById('gm_add_btn');
+        if (btn) btn.disabled = true;
+        postGroupAction('/group/add', { name: val }).then(function (d) {
+            if (d && d.success) {
+                var g = d.group || val;
+                addGroupToUI(g);
+                gmAppendRow(g);
+                inp.value = '';
+                showToast('分组已创建', 'success');
+            } else if (d && d.error && d.error.indexOf('已存在') >= 0) {
+                addGroupToUI(val);
+                gmAppendRow(val);
+                inp.value = '';
+                showToast('分组已存在', 'info');
+            } else {
+                showToast((d && d.error) || '创建分组失败', 'warn');
+            }
+        }).catch(function () {
+            showToast('创建分组失败，请检查网络', 'warn');
+        }).then(function () {
+            if (btn) btn.disabled = false;
+        });
     }
 
-    function renameGroup(btn) {
+    function gmRenameGroup(btn) {
         var oldName = btn.getAttribute('data-group');
         showInput('重命名分组', '修改后组内规则会一并归入新分组', '输入新的分组名称', oldName).then(function (val) {
             if (val === null) return;
@@ -2565,7 +2629,7 @@ tbody tr { transition: background .16s ease; }
         });
     }
 
-    function deleteGroup(btn) {
+    function gmDeleteGroup(btn) {
         var name = btn.getAttribute('data-group');
         showConfirm('删除分组', '删除分组「' + esc(name) + '」后，组内规则会移入「默认分组」，规则本身不会被删除。确定继续吗？', 'warning', function () {
             postGroupAction('/group/delete', { name: name }).then(function (d) {
@@ -2585,14 +2649,14 @@ tbody tr { transition: background .16s ease; }
         var text = row.innerText.toLowerCase();
         var rowGrp = row.getAttribute('data-group') || '';
         var matchSearch = text.indexOf(term) >= 0;
-        var matchGrp = (grp === '' || grp === '__NEW__' || rowGrp === grp);
+        var matchGrp = (grp === '' || rowGrp === grp);
         return matchSearch && matchGrp;
     }
 
     function filterRules() {
         var term = document.getElementById('ruleSearch') ? document.getElementById('ruleSearch').value.trim() : '';
         var grp = document.getElementById('groupFilter') ? document.getElementById('groupFilter').value : '';
-        var noFilter = (term === '' && (grp === '' || grp === '__NEW__'));
+        var noFilter = (term === '' && grp === '');
         var visibleGroups = {};
         document.querySelectorAll('.rule-row').forEach(function (row) {
             var show = ruleMatchesFilter(row);
@@ -2618,11 +2682,6 @@ tbody tr { transition: background .16s ease; }
         if (!Array.isArray(collapsed)) collapsed = [];
         Array.prototype.forEach.call(document.querySelectorAll('.group-header'), function (h) {
             if (collapsed.indexOf(h.getAttribute('data-group')) >= 0) setGroupState(h, false);
-        });
-        document.querySelectorAll('.rule-row').forEach(function (r) { addGroupToUI(r.getAttribute('data-group')); });
-        ['groupFilter', 'add_group_select', 'e_group'].forEach(function (id) {
-            var el = document.getElementById(id);
-            if (el) el.dataset.prev = el.value || '';
         });
         if (typeof checkUpdate === 'function') checkUpdate();
         updateColorThemeCards();
@@ -3401,6 +3460,7 @@ tbody tr { transition: background .16s ease; }
             closeModal('addRuleModal');
             closeModal('confirmModal');
             closeModal('twoFAModal');
+            closeModal('groupManageModal');
             if (document.getElementById('inputModal').classList.contains('open')) {
                 var btnCancel = document.getElementById('i_btn_cancel');
                 if (btnCancel) btnCancel.click();
