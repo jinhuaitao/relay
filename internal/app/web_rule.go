@@ -386,6 +386,7 @@ func handleEditRule(w http.ResponseWriter, r *http.Request) {
 		rule.TargetStatus = false
 		rule.TargetLatency = 0
 		rule.BridgeLatency = 0
+		rule.BridgeProbed = false
 	}
 	upsertRuleNoLock(*rule)
 	mu.Unlock()
@@ -408,6 +409,7 @@ func handleToggleRule(w http.ResponseWriter, r *http.Request) {
 				rules[i].TargetStatus = false
 				rules[i].TargetLatency = 0
 				rules[i].BridgeLatency = 0
+				rules[i].BridgeProbed = false
 			}
 			upsertRuleNoLock(rules[i])
 			break
@@ -492,6 +494,7 @@ func handleBatchRule(w http.ResponseWriter, r *http.Request) {
 					rules[i].TargetStatus = false
 					rules[i].TargetLatency = 0
 					rules[i].BridgeLatency = 0
+					rules[i].BridgeProbed = false
 				}
 				if action == "disable" {
 					rules[i].Disabled = true

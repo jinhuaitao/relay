@@ -209,7 +209,7 @@ func TestEditRuleValidatesAndResetsHealth(t *testing.T) {
 		ID: "r1", Note: "old", Group: "g1", EntryAgent: "entry", EntryPort: "10000",
 		ExitAgent: "exit", TargetIP: "1.1.1.1", TargetPort: "80", Protocol: "tcp",
 		BridgePort: "20000", LBStrategy: "random", TrafficLimit: 1024, Alert80: true,
-		HealthKnown: true, TargetStatus: true, TargetLatency: 12, BridgeLatency: 30,
+		HealthKnown: true, TargetStatus: true, TargetLatency: 12, BridgeLatency: 30, BridgeProbed: true,
 	}}
 	mu.Unlock()
 
@@ -244,7 +244,7 @@ func TestEditRuleValidatesAndResetsHealth(t *testing.T) {
 	if got.Alert80 {
 		t.Error("修改流量限额后应重置告警标记")
 	}
-	if got.HealthKnown || got.TargetStatus || got.TargetLatency != 0 || got.BridgeLatency != 0 {
+	if got.HealthKnown || got.TargetStatus || got.TargetLatency != 0 || got.BridgeLatency != 0 || got.BridgeProbed {
 		t.Errorf("结构性变更后应重置探测状态: %+v", got)
 	}
 
@@ -282,8 +282,26 @@ func TestHealthReportMarksProbed(t *testing.T) {
 	mu.Lock()
 	got := rules[0]
 	mu.Unlock()
-	if !got.HealthKnown || !got.TargetStatus || got.TargetLatency != 15 || got.BridgeLatency != 42 {
+	if !got.HealthKnown || !got.TargetStatus || got.TargetLatency != 15 || got.BridgeLatency != 42 || !got.BridgeProbed {
 		t.Fatalf("健康上报后状态异常: %+v", got)
+	}
+
+	// 0ms 是合法探测结果（同节点回环/局域网），必须与“未探测”区分开
+	handleHealthReport([]HealthReport{{TaskID: "r1_entry", Latency: 0}})
+	mu.Lock()
+	got = rules[0]
+	mu.Unlock()
+	if !got.BridgeProbed || got.BridgeLatency != 0 {
+		t.Fatalf("0ms 探测应标记为已探测且保留 0 值: %+v", got)
+	}
+
+	// 入口→出口探测失败：保留 -1 并标记已探测，前端据此显示“失败”
+	handleHealthReport([]HealthReport{{TaskID: "r1_entry", Latency: -1}})
+	mu.Lock()
+	got = rules[0]
+	mu.Unlock()
+	if !got.BridgeProbed || got.BridgeLatency != -1 {
+		t.Fatalf("入口探测失败应保留 -1: %+v", got)
 	}
 
 	handleHealthReport([]HealthReport{{TaskID: "r1_exit", Latency: -1}})

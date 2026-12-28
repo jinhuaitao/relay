@@ -37,8 +37,11 @@ type LogicalRule struct {
 	Alert95       bool   `json:"alert_95"`
 	Alert100      bool   `json:"alert_100"`
 
-	BridgeLatency int64  `json:"-"`
-	EntryIP       string `json:"-"`
+	BridgeLatency int64 `json:"-"`
+	// BridgeProbed 标记入口→出口探测是否至少完成过一次。
+	// 未探测时 BridgeLatency 恒为 0，必须靠该标记与“真实 0ms”区分开。
+	BridgeProbed bool   `json:"-"`
+	EntryIP      string `json:"-"`
 
 	// HealthKnown 标记出口侧健康探测是否至少完成过一次。
 	// 未探测前 TargetStatus 恒为 false，面板据此区分「检测中」与「异常」。
@@ -192,6 +195,7 @@ type RuleStatusData struct {
 	Status        bool   `json:"status"`
 	Latency       int64  `json:"latency"`
 	BridgeLatency int64  `json:"bridge_latency"`
+	BridgeProbed  bool   `json:"bridge_probed"`
 	// Disabled/Exhausted/Probed 让面板能实时区分已暂停、流量耗尽与尚未探测的规则，
 	// 而不是只能依赖 TargetStatus 把未探测的规则误显示成「异常」。
 	Disabled  bool `json:"disabled"`

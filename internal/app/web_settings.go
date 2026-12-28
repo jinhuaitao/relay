@@ -551,6 +551,7 @@ func handleImportRules(w http.ResponseWriter, r *http.Request) {
 		importedRules[i].TargetStatus = false
 		importedRules[i].TargetLatency = 0
 		importedRules[i].BridgeLatency = 0
+		importedRules[i].BridgeProbed = false
 	}
 
 	mu.Lock()

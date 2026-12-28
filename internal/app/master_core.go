@@ -433,6 +433,7 @@ func broadcastLoop() {
 				Status:        r.TargetStatus,
 				Latency:       r.TargetLatency,
 				BridgeLatency: r.BridgeLatency,
+				BridgeProbed:  r.BridgeProbed,
 				Disabled:      r.Disabled,
 				Exhausted:     r.TrafficLimit > 0 && total >= r.TrafficLimit,
 				Probed:        r.HealthKnown,
@@ -789,6 +790,7 @@ func handleHealthReport(payload interface{}) {
 			for i := range rules {
 				if rules[i].ID == rid {
 					rules[i].BridgeLatency = rep.Latency
+					rules[i].BridgeProbed = true
 					break
 				}
 			}
