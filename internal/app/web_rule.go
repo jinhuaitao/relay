@@ -10,10 +10,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"math"
 	"math/big"
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // assignBridgePort 在 20000–49999 中随机挑选一个未被占用的桥端口。
@@ -54,6 +56,22 @@ func pickBridgePortNoLock(extra ...string) string {
 		}
 	}
 	return assignBridgePort(used)
+}
+
+// pickBridgePortForAgent 在全局未占用端口里为指定出口节点挑选桥端口，
+// 同时避开该节点上已被入口监听占用的端口（桥端口与入口端口在同一台机器上不能重复）。
+func pickBridgePortForAgent(exitAgent string, used map[string]bool, endpoints map[string]bool) string {
+	blocked := make(map[string]bool, len(used)+len(endpoints))
+	for p := range used {
+		blocked[p] = true
+	}
+	prefix := exitAgent + "|"
+	for k := range endpoints {
+		if strings.HasPrefix(k, prefix) {
+			blocked[strings.TrimPrefix(k, prefix)] = true
+		}
+	}
+	return assignBridgePort(blocked)
 }
 
 // endpointKey 把"节点 + 端口"组合成唯一键。
@@ -114,23 +132,159 @@ text-decoration:none;font-size:14px}</style></head><body><div class="box">
 <h1>规则校验失败</h1><p>%s</p><a href="/#rules">返回规则列表</a></div></body></html>`, html.EscapeString(msg))
 }
 
-func handleAddRule(w http.ResponseWriter, r *http.Request) {
-	limitGB, _ := strconv.ParseFloat(r.FormValue("traffic_limit"), 64)
-	speedMB, _ := strconv.ParseFloat(r.FormValue("speed_limit"), 64)
-	lbStrategy := r.FormValue("lb_strategy")
-	if lbStrategy == "" {
-		lbStrategy = "random"
+// agentExistsNoLock 判断节点是否已登记（在线或离线均可）。调用方必须持有 mu。
+func agentExistsNoLock(name string) bool {
+	_, ok := agents[name]
+	return ok
+}
+
+// validLBStrategies 限定规则允许的负载均衡策略，与前端下拉框保持一致。
+var validLBStrategies = map[string]bool{"random": true, "rr": true, "least_conn": true, "fastest": true}
+
+func normalizeProtocol(raw string) (string, error) {
+	p := strings.ToLower(strings.TrimSpace(raw))
+	if p == "" {
+		p = "tcp"
 	}
-	entryAgent := strings.TrimSpace(r.FormValue("entry_agent"))
-	exitAgent := strings.TrimSpace(r.FormValue("exit_agent"))
+	if p != "tcp" && p != "udp" && p != "both" {
+		return "", fmt.Errorf("不支持的协议 %q（仅支持 tcp / udp / both）", raw)
+	}
+	return p, nil
+}
+
+func normalizeLBStrategy(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if validLBStrategies[s] {
+		return s
+	}
+	return "random"
+}
+
+// validateTargets 校验目标地址列表与目标端口，返回裁剪后的规范值。
+func validateTargets(targetIP, targetPort string) (string, string, error) {
+	raw := strings.TrimSpace(targetIP)
+	if raw == "" {
+		return "", "", fmt.Errorf("目标地址不能为空")
+	}
+	cleaned := make([]string, 0, 4)
+	for _, item := range strings.Split(raw, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if strings.ContainsAny(item, " \t\r\n") {
+			return "", "", fmt.Errorf("目标地址 %q 含有空白字符", item)
+		}
+		cleaned = append(cleaned, item)
+	}
+	if len(cleaned) == 0 {
+		return "", "", fmt.Errorf("目标地址不能为空")
+	}
+	port, err := strconv.Atoi(strings.TrimSpace(targetPort))
+	if err != nil || port < 1 || port > 65535 {
+		return "", "", fmt.Errorf("目标端口 %q 不合法（1-65535）", targetPort)
+	}
+	return strings.Join(cleaned, ","), strconv.Itoa(port), nil
+}
+
+// parseNonNegativeFloat 解析可选数值字段：空串按 0 处理，负数/NaN/Inf 拒绝。
+func parseNonNegativeFloat(raw, label string) (float64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, nil
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, fmt.Errorf("%s %q 不是合法数字", label, raw)
+	}
+	if v < 0 {
+		return 0, fmt.Errorf("%s不能为负数", label)
+	}
+	if v > 1e9 {
+		return 0, fmt.Errorf("%s数值过大", label)
+	}
+	return v, nil
+}
+
+const maxRuleNoteRunes = 100
+
+// ruleForm 是新增/编辑规则表单解析后的规范值。
+type ruleForm struct {
+	Note         string
+	Group        string
+	EntryAgent   string
+	EntryPort    string
+	ExitAgent    string
+	TargetIP     string
+	TargetPort   string
+	Protocol     string
+	LBStrategy   string
+	TrafficLimit int64
+	SpeedLimit   int64
+}
+
+// parseRuleForm 解析并校验规则表单中与运行时状态无关的字段；
+// 入口端口与节点存在性依赖内存表，留到持锁后校验。
+func parseRuleForm(r *http.Request) (ruleForm, error) {
+	var f ruleForm
 	group, err := normalizeGroupName(r.FormValue("group"))
+	if err != nil {
+		return f, err
+	}
+	f.Group = group
+	f.Note = strings.TrimSpace(r.FormValue("note"))
+	if utf8.RuneCountInString(f.Note) > maxRuleNoteRunes {
+		return f, fmt.Errorf("规则名称过长（最多 %d 个字符）", maxRuleNoteRunes)
+	}
+	f.EntryAgent = strings.TrimSpace(r.FormValue("entry_agent"))
+	f.EntryPort = strings.TrimSpace(r.FormValue("entry_port"))
+	f.ExitAgent = strings.TrimSpace(r.FormValue("exit_agent"))
+	if f.ExitAgent == "" {
+		return f, fmt.Errorf("出口节点不能为空")
+	}
+	proto, err := normalizeProtocol(r.FormValue("protocol"))
+	if err != nil {
+		return f, err
+	}
+	f.Protocol = proto
+	ip, port, err := validateTargets(r.FormValue("target_ip"), r.FormValue("target_port"))
+	if err != nil {
+		return f, err
+	}
+	f.TargetIP, f.TargetPort = ip, port
+	limitGB, err := parseNonNegativeFloat(r.FormValue("traffic_limit"), "流量限制")
+	if err != nil {
+		return f, err
+	}
+	speedMB, err := parseNonNegativeFloat(r.FormValue("speed_limit"), "速度限制")
+	if err != nil {
+		return f, err
+	}
+	f.TrafficLimit = int64(limitGB * 1024 * 1024 * 1024)
+	f.SpeedLimit = int64(speedMB * 1024 * 1024)
+	f.LBStrategy = normalizeLBStrategy(r.FormValue("lb_strategy"))
+	return f, nil
+}
+
+func handleAddRule(w http.ResponseWriter, r *http.Request) {
+	f, err := parseRuleForm(r)
 	if err != nil {
 		writeRuleError(w, err.Error())
 		return
 	}
 
 	mu.Lock()
-	entryPort, err := validateEntryPort(entryAgent, r.FormValue("entry_port"), usedEndpointsNoLock(""))
+	if !agentExistsNoLock(f.EntryAgent) {
+		mu.Unlock()
+		writeRuleError(w, "入口节点不存在，请先在「节点部署」接入该节点")
+		return
+	}
+	if !agentExistsNoLock(f.ExitAgent) {
+		mu.Unlock()
+		writeRuleError(w, "出口节点不存在，请先在「节点部署」接入该节点")
+		return
+	}
+	entryPort, err := validateEntryPort(f.EntryAgent, f.EntryPort, usedEndpointsNoLock(""))
 	if err != nil {
 		mu.Unlock()
 		writeRuleError(w, err.Error())
@@ -143,77 +297,97 @@ func handleAddRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 规则填写了尚未登记的分组时自动补录，保证下拉框与分组管理能看到它
-	if group != "" {
-		registerGroupNoLock(group)
+	if f.Group != "" {
+		registerGroupNoLock(f.Group)
 	}
 	rules = append(rules, LogicalRule{
 		ID:           generateUUID(),
-		Group:        group,
-		Note:         r.FormValue("note"),
-		EntryAgent:   entryAgent,
+		Group:        f.Group,
+		Note:         f.Note,
+		EntryAgent:   f.EntryAgent,
 		EntryPort:    entryPort,
-		ExitAgent:    exitAgent,
-		TargetIP:     r.FormValue("target_ip"),
-		TargetPort:   r.FormValue("target_port"),
-		Protocol:     r.FormValue("protocol"),
-		TrafficLimit: int64(limitGB * 1024 * 1024 * 1024),
-		SpeedLimit:   int64(speedMB * 1024 * 1024),
+		ExitAgent:    f.ExitAgent,
+		TargetIP:     f.TargetIP,
+		TargetPort:   f.TargetPort,
+		Protocol:     f.Protocol,
+		TrafficLimit: f.TrafficLimit,
+		SpeedLimit:   f.SpeedLimit,
 		BridgePort:   finalBridgePort,
-		LBStrategy:   lbStrategy,
+		LBStrategy:   f.LBStrategy,
 	})
 	upsertRuleNoLock(rules[len(rules)-1])
 	mu.Unlock()
-	addLog(r, "新增规则", fmt.Sprintf("备注: %s, 入口 %s:%s → 出口 %s:%s", r.FormValue("note"), entryAgent, entryPort, exitAgent, r.FormValue("target_port")))
+	addLog(r, "新增规则", fmt.Sprintf("备注: %s, 入口 %s:%s → 出口 %s:%s", f.Note, f.EntryAgent, entryPort, f.ExitAgent, f.TargetPort))
 	go pushConfigToAll()
 	http.Redirect(w, r, "/#rules", http.StatusSeeOther)
 }
 
 func handleEditRule(w http.ResponseWriter, r *http.Request) {
-	id := r.FormValue("id")
-	limitGB, _ := strconv.ParseFloat(r.FormValue("traffic_limit"), 64)
-	speedMB, _ := strconv.ParseFloat(r.FormValue("speed_limit"), 64)
-	lbStrategy := r.FormValue("lb_strategy")
-	if lbStrategy == "" {
-		lbStrategy = "random"
-	}
-	entryAgent := strings.TrimSpace(r.FormValue("entry_agent"))
-	group, err := normalizeGroupName(r.FormValue("group"))
+	id := strings.TrimSpace(r.FormValue("id"))
+	f, err := parseRuleForm(r)
 	if err != nil {
 		writeRuleError(w, err.Error())
 		return
 	}
 
 	mu.Lock()
-	entryPort, err := validateEntryPort(entryAgent, r.FormValue("entry_port"), usedEndpointsNoLock(id))
+	idx := -1
+	for i := range rules {
+		if rules[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		mu.Unlock()
+		writeRuleError(w, "规则不存在或已被删除")
+		return
+	}
+	if !agentExistsNoLock(f.EntryAgent) {
+		mu.Unlock()
+		writeRuleError(w, "入口节点不存在，请先在「节点部署」接入该节点")
+		return
+	}
+	if !agentExistsNoLock(f.ExitAgent) {
+		mu.Unlock()
+		writeRuleError(w, "出口节点不存在，请先在「节点部署」接入该节点")
+		return
+	}
+	entryPort, err := validateEntryPort(f.EntryAgent, f.EntryPort, usedEndpointsNoLock(id))
 	if err != nil {
 		mu.Unlock()
 		writeRuleError(w, err.Error())
 		return
 	}
-	for i := range rules {
-		if rules[i].ID == id {
-			if group != "" {
-				registerGroupNoLock(group)
-			}
-			rules[i].Group = group
-			rules[i].Note = r.FormValue("note")
-			rules[i].EntryAgent = entryAgent
-			rules[i].EntryPort = entryPort
-			rules[i].ExitAgent = strings.TrimSpace(r.FormValue("exit_agent"))
-			rules[i].TargetIP = r.FormValue("target_ip")
-			rules[i].TargetPort = r.FormValue("target_port")
-			rules[i].Protocol = r.FormValue("protocol")
-			newLimit := int64(limitGB * 1024 * 1024 * 1024)
-			if rules[i].TrafficLimit != newLimit {
-				rules[i].Alert80, rules[i].Alert95, rules[i].Alert100 = false, false, false
-			}
-			rules[i].TrafficLimit = newLimit
-			rules[i].SpeedLimit = int64(speedMB * 1024 * 1024)
-			rules[i].LBStrategy = lbStrategy
-			upsertRuleNoLock(rules[i])
-			break
-		}
+	rule := &rules[idx]
+	// 监听端点或转发目标变化后，旧的探测结果不再可信，重置为「检测中」
+	structuralChange := rule.EntryAgent != f.EntryAgent || rule.EntryPort != entryPort ||
+		rule.ExitAgent != f.ExitAgent || rule.TargetIP != f.TargetIP ||
+		rule.TargetPort != f.TargetPort || rule.Protocol != f.Protocol
+	if f.Group != "" {
+		registerGroupNoLock(f.Group)
 	}
+	rule.Group = f.Group
+	rule.Note = f.Note
+	rule.EntryAgent = f.EntryAgent
+	rule.EntryPort = entryPort
+	rule.ExitAgent = f.ExitAgent
+	rule.TargetIP = f.TargetIP
+	rule.TargetPort = f.TargetPort
+	rule.Protocol = f.Protocol
+	if rule.TrafficLimit != f.TrafficLimit {
+		rule.Alert80, rule.Alert95, rule.Alert100 = false, false, false
+	}
+	rule.TrafficLimit = f.TrafficLimit
+	rule.SpeedLimit = f.SpeedLimit
+	rule.LBStrategy = f.LBStrategy
+	if structuralChange {
+		rule.HealthKnown = false
+		rule.TargetStatus = false
+		rule.TargetLatency = 0
+		rule.BridgeLatency = 0
+	}
+	upsertRuleNoLock(*rule)
 	mu.Unlock()
 	addLog(r, "编辑规则", fmt.Sprintf("规则 ID: %s", id))
 	go pushConfigToAll()
@@ -228,6 +402,13 @@ func handleToggleRule(w http.ResponseWriter, r *http.Request) {
 		if rules[i].ID == id {
 			rules[i].Disabled = !rules[i].Disabled
 			nowDisabled = rules[i].Disabled
+			if !nowDisabled {
+				// 重新启用后需要等节点下一轮探测，先把旧结果清掉显示「检测中」
+				rules[i].HealthKnown = false
+				rules[i].TargetStatus = false
+				rules[i].TargetLatency = 0
+				rules[i].BridgeLatency = 0
+			}
 			upsertRuleNoLock(rules[i])
 			break
 		}
@@ -277,7 +458,8 @@ func handleDeleteRule(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleBatchRule(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST 请求")
 		return
 	}
 	action := r.FormValue("action")
@@ -306,6 +488,10 @@ func handleBatchRule(w http.ResponseWriter, r *http.Request) {
 			if idMap[rules[i].ID] {
 				if action == "enable" {
 					rules[i].Disabled = false
+					rules[i].HealthKnown = false
+					rules[i].TargetStatus = false
+					rules[i].TargetLatency = 0
+					rules[i].BridgeLatency = 0
 				}
 				if action == "disable" {
 					rules[i].Disabled = true
@@ -338,6 +524,24 @@ func handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		delete(agents, name) // 点击卸载时才彻底删除
 	}
+	// 专属凭证与添加时间必须一并清理：否则节点重启后会被当成「历史节点」重新恢复，
+	// 或旧安装命令仍能凭已卸载节点的凭证接入。
+	settingsDirty := false
+	if config.AgentTokens != nil {
+		if _, ok := config.AgentTokens[name]; ok {
+			delete(config.AgentTokens, name)
+			settingsDirty = true
+		}
+	}
+	if config.AgentAddTimes != nil {
+		if _, ok := config.AgentAddTimes[name]; ok {
+			delete(config.AgentAddTimes, name)
+			settingsDirty = true
+		}
+	}
+	if settingsDirty && db != nil {
+		saveSettingsNoLock()
+	}
 	mu.Unlock()
 	// 同步删除持久化记录，避免 Master 重启后已卸载的节点又以「离线」身份出现
 	deleteAgentRecord(name)
@@ -346,5 +550,7 @@ func handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 		target.sendMessage(Message{Type: "uninstall"})
 	}
 	addLog(r, "卸载节点", fmt.Sprintf("节点: %s", name))
+	// 其他节点上引用该节点的入口任务需要重新计算（出口离线后入口监听应撤回）
+	go pushConfigToAll()
 	http.Redirect(w, r, "/#dashboard", http.StatusSeeOther)
 }

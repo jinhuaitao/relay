@@ -79,6 +79,38 @@ R2 容灾备份 ───────────┘
 `internal/app/web/` 下的 HTML/JSON/JS 与图标全部经 `go:embed` 编译进二进制，
 运行时不依赖外部文件。
 
+### 页面与职责
+
+| 页面 | 模板 | 职责 | 关键交互 / 接口 |
+|------|------|------|------------------|
+| 初始化 | `setup.html` | 首次部署创建管理员，生成全局 Agent Token | `POST /setup`（远程需一次性令牌）；前端校验两次密码一致 |
+| 登录 | `login.html` | 账号密码登录、2FA 动态码、GitHub OAuth 入口 | `POST /login`、`GET /oauth/github/login` |
+| 概览监控 | `dashboard.html#dashboard` | KPI、30 天趋势、实时速率、规则监控表、流量 Top5 | WebSocket `/ws` 每秒推送；`#kpi-online` / `#kpi-rules` 随推送更新 |
+| 转发管理 | `dashboard.html#rules` | 规则增删改、启停、重置流量、分组管理、批量操作、导入导出 | `/add` `/edit` `/delete` `/toggle` `/reset_traffic` `/batch` `/group/*` `/export_rules` `/import_rules` |
+| 节点部署 | `dashboard.html#deploy` | 生成一键安装命令、查看节点状态/资源/最后在线、更新与卸载节点 | `/gen_agent_token` `/update_agent` `/update_all_agents` `/delete_agent` |
+| 系统日志 | `dashboard.html#logs` | 按分类/关键词筛选、导出、清空操作日志 | 首屏由 `LogsJSON` 预置，WS 推送增量刷新；`/export_logs` `/clear_logs` |
+| 系统设置 | `dashboard.html#settings` | 基础网络、安全认证（GitHub/2FA）、通知（TG/R2）、外观主题、管理员凭据与系统维护 | `/update_settings` `/test_tg` `/2fa/*` `/download_config` `/upload_config` `/restart` `/check_update` `/update_sys` |
+
+页面间关系：所有页面共用同一份服务端渲染的规则/节点/分组/日志快照，进入页面后由
+`/ws` 的 `stats` 帧持续刷新状态徽标、速率与日志；写操作统一走表单或 `fetch` 后重定向/局部刷新，
+由 Master 重新下发任务到 Agent。
+
+### 状态语义
+
+- 规则状态徽标优先级：`已暂停`（Disabled）> `流量耗尽`（限额已满）> `检测中`（出口尚未完成首轮健康探测）
+  > `运行中` / `异常`（由 `_exit` 健康上报决定）。
+- 结构性编辑（入口/出口/端口/目标/协议变化）或重新启用规则时，会重置 `HealthKnown` 与延迟，
+  面板先显示「检测中」，等 Agent 下一轮探测后再给出真实状态。
+- 离线节点保留在列表中，并展示 `agents.last_seen` 对应的「最后在线」时间；只有显式卸载节点才会
+  同时清理节点记录、专属凭证与添加时间。
+
+### 表单校验
+
+- 规则表单在服务端统一校验：协议枚举、目标地址/端口、流量/速度限制（非负）、出口节点存在性、
+  入口端口合法性与同节点冲突、负载均衡策略；导入规则复用同一套校验并重新分配冲突的桥端口。
+- 设置表单校验监听端口列表与域名格式（自动裁剪协议头/末尾斜杠），修改密码后吊销其他设备会话。
+- 节点名称限制为 1–32 个字符，禁止空白、引号与 Shell 元字符，避免拼接安装命令时被注入。
+
 `internal/app/web/static/` 内嵌了第三方前端依赖（Chart.js、Remix Icon 样式与字体），
 由 `/static/*` 提供。面板不再向任何公共 CDN 请求脚本或样式，离线环境可完整渲染；
 仅字体（Inter / JetBrains Mono）仍可选地从 Google Fonts 加载，失败时回退系统字体。

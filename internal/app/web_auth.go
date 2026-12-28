@@ -151,15 +151,27 @@ func handleSetup(w http.ResponseWriter, r *http.Request) {
 	needToken := !isLoopbackRequest(r)
 
 	if r.Method == "POST" {
-		if needToken && !tokenMatches(r.FormValue("setup_token"), tk) {
-			addSystemLog(getClientIP(r), "初始化失败", "初始化令牌错误")
+		renderErr := func(msg string) {
+			addSystemLog(getClientIP(r), "初始化失败", msg)
 			t, _ := template.New("s").Parse(setupHtml)
-			t.Execute(w, map[string]interface{}{"NeedToken": true, "Error": "初始化令牌不正确，请查看服务端启动日志"})
+			t.Execute(w, map[string]interface{}{"NeedToken": needToken, "Error": msg})
+		}
+		if needToken && !tokenMatches(r.FormValue("setup_token"), tk) {
+			renderErr("初始化令牌不正确，请查看服务端启动日志")
+			return
+		}
+		username := strings.TrimSpace(r.FormValue("username"))
+		if username == "" {
+			renderErr("管理员用户名不能为空")
+			return
+		}
+		if len(username) > 64 {
+			renderErr("管理员用户名过长（最多 64 个字符）")
 			return
 		}
 
 		mu.Lock()
-		config.WebUser = r.FormValue("username")
+		config.WebUser = username
 		pwdHash, err := hashPasswordBcrypt(r.FormValue("password"))
 		if err != nil {
 			mu.Unlock()
@@ -254,6 +266,10 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// 登录成功：清掉失败计数，避免此前输错过的 IP 仍被计入封禁阈值
+	loginAttempts.Delete(ip)
+	blockUntil.Delete(ip)
+
 	sid := make([]byte, 16)
 	rand.Read(sid)
 	sidStr := hex.EncodeToString(sid)
@@ -278,7 +294,7 @@ func handleLogout(w http.ResponseWriter, r *http.Request) {
 		delete(sessions, c.Value)
 		mu.Unlock()
 	}
-	http.SetCookie(w, &http.Cookie{Name: "sid", Value: "", MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: "sid", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
@@ -415,31 +431,53 @@ func handleGithubCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 func handle2FAGenerate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET 请求")
+		return
+	}
 	mu.Lock()
 	u := config.WebUser
 	mu.Unlock()
-	key, _ := totp.Generate(totp.GenerateOpts{Issuer: "GoRelay-Pro", AccountName: u})
+	key, err := totp.Generate(totp.GenerateOpts{Issuer: "GoRelay-Pro", AccountName: u})
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "生成 2FA 密钥失败")
+		return
+	}
 	var buf bytes.Buffer
-	img, _ := qr.Encode(key.URL(), qr.M, qr.Auto)
+	img, err := qr.Encode(key.URL(), qr.M, qr.Auto)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "生成二维码失败")
+		return
+	}
 	img, _ = barcode.Scale(img, 200, 200)
-	png.Encode(&buf, img)
+	_ = png.Encode(&buf, img)
 	resp := map[string]string{"secret": key.Secret(), "qr": "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())}
 	json.NewEncoder(w).Encode(resp)
 }
 
 func handle2FAVerify(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Secret, Code string }
-	json.NewDecoder(r.Body).Decode(&req)
-	if totp.Validate(req.Code, req.Secret) {
-		mu.Lock()
-		config.TwoFASecret = req.Secret
-		config.TwoFAEnabled = true
-		saveSettingsNoLock()
-		mu.Unlock()
-		json.NewEncoder(w).Encode(map[string]bool{"success": true})
-	} else {
-		json.NewEncoder(w).Encode(map[string]bool{"success": false})
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST 请求")
+		return
 	}
+	var req struct{ Secret, Code string }
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, map[string]bool{"success": false})
+		return
+	}
+	req.Code = strings.TrimSpace(req.Code)
+	req.Secret = strings.TrimSpace(req.Secret)
+	if req.Secret == "" || !totp.Validate(req.Code, req.Secret) {
+		writeJSON(w, map[string]bool{"success": false})
+		return
+	}
+	mu.Lock()
+	config.TwoFASecret = req.Secret
+	config.TwoFAEnabled = true
+	saveSettingsNoLock()
+	mu.Unlock()
+	addLog(r, "开启 2FA", "已绑定 Google Authenticator")
+	writeJSON(w, map[string]bool{"success": true})
 }
 
 func handle2FADisable(w http.ResponseWriter, r *http.Request) {
@@ -452,5 +490,6 @@ func handle2FADisable(w http.ResponseWriter, r *http.Request) {
 	config.TwoFASecret = ""
 	saveSettingsNoLock()
 	mu.Unlock()
+	addLog(r, "关闭 2FA", "已关闭双因素认证")
 	json.NewEncoder(w).Encode(map[string]bool{"success": true})
 }

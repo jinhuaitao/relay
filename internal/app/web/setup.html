@@ -323,6 +323,22 @@ input::placeholder { color: var(--text-3); }
 input:hover { border-color: var(--line-2); }
 input:focus { border-color: var(--brand); background: var(--surface); box-shadow: 0 0 0 3px var(--brand-glow); }
 .input-box:focus-within > i { color: var(--brand); }
+.input-box.has-toggle input { padding-right: 46px; }
+.pw-toggle {
+    position: absolute; right: 7px; top: 50%; transform: translateY(-50%);
+    width: 32px; height: 32px; display: grid; place-items: center;
+    border: none; border-radius: 8px; background: transparent;
+    color: var(--text-3); cursor: pointer; font-size: 16px;
+    transition: color 0.16s ease, background 0.16s ease;
+}
+.pw-toggle:hover { color: var(--text); background: var(--surface-2); }
+.pw-toggle:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.form-error {
+    display: none; align-items: center; gap: 7px;
+    margin: 0 0 14px; padding: 10px 12px; border-radius: 10px;
+    background: var(--danger-bg); border: 1px solid var(--danger-line);
+    color: var(--danger-text); font-size: 12.5px; font-weight: 500;
+}
 
 .submit-btn {
     width: 100%; height: 46px; margin-top: 10px;
@@ -432,7 +448,7 @@ input { height: 46px; background: var(--surface); }
             <button class="icon-btn" onclick="toggleTheme()" title="切换明暗主题"><i class="ri-moon-line" id="theme-icon"></i></button>
         </div>
 
-        <form class="auth-card" method="POST">
+        <form class="auth-card" method="POST" onsubmit="return validateSetup(event)">
             <div class="card-head">
                 <div class="card-logo"><i class="ri-rocket-2-fill"></i></div>
                 <div class="badge-new"><i class="ri-sparkling-2-line"></i> 首次初始化</div>
@@ -444,17 +460,27 @@ input { height: 46px; background: var(--surface); }
                 <label>管理员用户名</label>
                 <div class="input-box">
                     <i class="ri-user-line"></i>
-                    <input name="username" placeholder="请输入用户名" autocomplete="username" required>
+                    <input name="username" placeholder="请输入用户名" autocomplete="username" maxlength="64" autofocus required>
                 </div>
             </div>
 
             <div class="field">
                 <label>登录密码</label>
-                <div class="input-box">
+                <div class="input-box has-toggle">
                     <i class="ri-lock-password-line"></i>
-                    <input type="password" name="password" placeholder="请设置密码" autocomplete="new-password" required>
+                    <input type="password" name="password" id="setupPassword" placeholder="请设置密码" autocomplete="new-password" minlength="8" required>
+                    <button type="button" class="pw-toggle" onclick="togglePassword('setupPassword', this)" title="显示 / 隐藏密码" aria-label="显示或隐藏密码"><i class="ri-eye-line"></i></button>
                 </div>
-                <div class="hint">建议使用 12 位以上、包含大小写与符号的强密码</div>
+                <div class="hint">至少 8 位，建议使用 12 位以上、包含大小写与符号的强密码</div>
+            </div>
+
+            <div class="field">
+                <label>确认密码</label>
+                <div class="input-box has-toggle">
+                    <i class="ri-lock-check-line"></i>
+                    <input type="password" id="setupConfirm" placeholder="再次输入密码" autocomplete="new-password" minlength="8" required>
+                    <button type="button" class="pw-toggle" onclick="togglePassword('setupConfirm', this)" title="显示 / 隐藏密码" aria-label="显示或隐藏密码"><i class="ri-eye-line"></i></button>
+                </div>
             </div>
 
             {{if .NeedToken}}
@@ -469,10 +495,11 @@ input { height: 46px; background: var(--surface); }
             {{end}}
 
             {{if .Error}}
-            <div class="hint" style="color:#e5484d;font-weight:500">{{.Error}}</div>
+            <div class="hint" style="color:#e5484d;font-weight:500;margin-bottom:12px">{{.Error}}</div>
             {{end}}
+            <div class="form-error" id="setupError"><i class="ri-error-warning-fill"></i><span id="setupErrorText"></span></div>
 
-            <button class="submit-btn" type="submit"><i class="ri-check-line"></i> 完成初始化</button>
+            <button class="submit-btn" id="setupSubmit" type="submit"><i class="ri-check-line"></i> 完成初始化</button>
 
             <div class="security-note"><i class="ri-shield-check-line"></i> 管理员凭据将加盐哈希后保存</div>
             <div class="pane-foot">GoRelay Pro · 安全内网穿透中继系统</div>
@@ -493,6 +520,48 @@ input { height: 46px; background: var(--surface); }
         try { localStorage.setItem('theme', next); } catch (e) { }
         var el = document.getElementById('theme-icon');
         if (el) el.className = next === 'dark' ? 'ri-moon-line' : 'ri-sun-line';
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) {
+            var bg = getComputedStyle(html).getPropertyValue('--bg').trim();
+            if (bg) meta.setAttribute('content', bg);
+        }
+    }
+    function togglePassword(id, btn) {
+        var el = document.getElementById(id);
+        if (!el) return;
+        var show = el.type === 'password';
+        el.type = show ? 'text' : 'password';
+        var icon = btn ? btn.querySelector('i') : null;
+        if (icon) icon.className = show ? 'ri-eye-off-line' : 'ri-eye-line';
+        if (btn) btn.setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
+    }
+    function setupError(msg) {
+        var box = document.getElementById('setupError');
+        var txt = document.getElementById('setupErrorText');
+        if (!box || !txt) return;
+        txt.innerText = msg;
+        box.style.display = msg ? 'flex' : 'none';
+    }
+    function validateSetup(e) {
+        var p = document.getElementById('setupPassword');
+        var c = document.getElementById('setupConfirm');
+        if (!p || !c) return true;
+        if (p.value.length < 8) {
+            setupError('密码至少需要 8 位字符');
+            e.preventDefault();
+            p.focus();
+            return false;
+        }
+        if (p.value !== c.value) {
+            setupError('两次输入的密码不一致，请重新确认');
+            e.preventDefault();
+            c.focus();
+            return false;
+        }
+        setupError('');
+        var btn = document.getElementById('setupSubmit');
+        if (btn) { btn.disabled = true; btn.innerHTML = '<i class="ri-loader-4-line ri-spin"></i> 正在初始化…'; }
+        return true;
     }
 </script>
 <script>if ('serviceWorker' in navigator) { window.addEventListener('load', function () { navigator.serviceWorker.register('/sw.js'); }); }</script>

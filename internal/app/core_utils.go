@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -331,4 +333,48 @@ func formatBytes(b int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.2f %cB", float64(b)/float64(div), "KMGTPE"[exp])
+}
+
+// maxAgentNameRunes 节点名称长度上限（与前端输入框限制保持一致）。
+const maxAgentNameRunes = 32
+
+// validateAgentName 校验节点名称：非空、不超过 32 个字符，且不能包含空白、
+// 控制字符或 Shell 元字符。节点名称会被拼进一键安装命令（双引号包裹），
+// 放行引号/分号/反引号等字符会造成命令注入或参数错乱。
+func validateAgentName(raw string) (string, error) {
+	name := strings.TrimSpace(raw)
+	if name == "" {
+		return "", fmt.Errorf("节点名称不能为空")
+	}
+	if utf8.RuneCountInString(name) > maxAgentNameRunes {
+		return "", fmt.Errorf("节点名称最多 %d 个字符", maxAgentNameRunes)
+	}
+	for _, r := range name {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune("\"'`$;&|<>/\\", r) {
+			return "", fmt.Errorf("节点名称不能包含空白、引号或 Shell 特殊字符")
+		}
+	}
+	return name, nil
+}
+
+// formatRelativeTime 把 Unix 秒时间戳格式化为「x 分钟前 / x 小时前 / x 天前」。
+// 0 或未来时间返回空串，由模板决定不渲染。
+func formatRelativeTime(unix int64) string {
+	if unix <= 0 {
+		return ""
+	}
+	d := time.Since(time.Unix(unix, 0))
+	if d < 0 {
+		return "刚刚"
+	}
+	switch {
+	case d < time.Minute:
+		return "刚刚"
+	case d < time.Hour:
+		return fmt.Sprintf("%d 分钟前", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%d 小时前", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%d 天前", int(d.Hours()/24))
+	}
 }

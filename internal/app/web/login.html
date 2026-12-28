@@ -342,6 +342,16 @@ input::placeholder { color: var(--text-3); }
 input:hover { border-color: var(--line-2); }
 input:focus { border-color: var(--brand); background: var(--surface); box-shadow: 0 0 0 3px var(--brand-glow); }
 .input-box:focus-within > i { color: var(--brand); }
+.input-box.has-toggle input { padding-right: 46px; }
+.pw-toggle {
+    position: absolute; right: 7px; top: 50%; transform: translateY(-50%);
+    width: 32px; height: 32px; display: grid; place-items: center;
+    border: none; border-radius: 8px; background: transparent;
+    color: var(--text-3); cursor: pointer; font-size: 16px;
+    transition: color 0.16s ease, background 0.16s ease;
+}
+.pw-toggle:hover { color: var(--text); background: var(--surface-2); }
+.pw-toggle:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
 
 .submit-btn {
     width: 100%; height: 46px; margin-top: 8px;
@@ -494,15 +504,16 @@ input { height: 46px; background: var(--surface); }
                 <label>管理员账号</label>
                 <div class="input-box">
                     <i class="ri-user-3-line"></i>
-                    <input name="username" placeholder="请输入账号" autocomplete="username" required>
+                    <input name="username" placeholder="请输入账号" autocomplete="username" autofocus required>
                 </div>
             </div>
 
             <div class="field">
                 <label>登录密码</label>
-                <div class="input-box">
+                <div class="input-box has-toggle">
                     <i class="ri-lock-2-line"></i>
-                    <input type="password" name="password" placeholder="请输入密码" autocomplete="current-password" required>
+                    <input type="password" name="password" id="loginPassword" placeholder="请输入密码" autocomplete="current-password" required>
+                    <button type="button" class="pw-toggle" onclick="togglePassword('loginPassword', this)" title="显示 / 隐藏密码" aria-label="显示或隐藏密码"><i class="ri-eye-line"></i></button>
                 </div>
             </div>
 
@@ -544,6 +555,20 @@ input { height: 46px; background: var(--surface); }
         try { localStorage.setItem('theme', next); } catch (e) { }
         var el = document.getElementById('theme-icon');
         if (el) el.className = next === 'dark' ? 'ri-moon-line' : 'ri-sun-line';
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) {
+            var bg = getComputedStyle(html).getPropertyValue('--bg').trim();
+            if (bg) meta.setAttribute('content', bg);
+        }
+    }
+    function togglePassword(id, btn) {
+        var el = document.getElementById(id);
+        if (!el) return;
+        var show = el.type === 'password';
+        el.type = show ? 'text' : 'password';
+        var icon = btn ? btn.querySelector('i') : null;
+        if (icon) icon.className = show ? 'ri-eye-off-line' : 'ri-eye-line';
+        if (btn) btn.setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
     }
 </script>
 <script>if ('serviceWorker' in navigator) { window.addEventListener('load', function () { navigator.serviceWorker.register('/sw.js'); }); }</script>

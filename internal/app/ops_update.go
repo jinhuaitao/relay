@@ -90,7 +90,8 @@ func performSelfUpdate() error {
 }
 
 func handleUpdateSystem(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST 请求")
 		return
 	}
 	if err := performSelfUpdate(); err != nil {
@@ -103,6 +104,10 @@ func handleUpdateSystem(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST 请求")
+		return
+	}
 	name := r.URL.Query().Get("name")
 	mu.Lock()
 	agent, ok := agents[name]
@@ -111,12 +116,16 @@ func handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Agent offline", 404)
 		return
 	}
-	agent.sendMessage(Message{Type: "upgrade"})
+	if err := agent.sendMessage(Message{Type: "upgrade"}); err != nil {
+		http.Error(w, "Agent unreachable", 502)
+		return
+	}
 	w.Write([]byte("ok"))
 }
 
 func handleUpdateAllAgents(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST 请求")
 		return
 	}
 

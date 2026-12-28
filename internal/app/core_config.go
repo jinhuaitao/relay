@@ -277,22 +277,22 @@ func cleanOldLogs() {
 
 // loadAgentsNoLock 把持久化的已知节点加载进 agents 表，全部标记为离线。
 // 已存在于内存中的节点（例如配置恢复时的在线连接）保持不变。调用方必须持有 mu。
+//
+// 数据来源取并集：
+//  1. agents 表：节点接入/离线时写入的基础信息（含区域、版本、最后在线时间）；
+//  2. AgentTokens / AgentAddTimes：早期版本只在 settings 中保存了节点凭证，
+//     没有写 agents 表。若只看 agents 表，这类节点重启后会从列表里消失，
+//     但它的专属凭证仍然有效——表现为「节点能连上来，列表里却查无此节点」。
 func loadAgentsNoLock() {
-	if db == nil {
-		return
-	}
-	rows, err := db.Query("SELECT name, COALESCE(remote_ip,''), COALESCE(region,''), COALESCE(version,''), COALESCE(sys_status,'') FROM agents")
-	if err != nil {
-		return
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var name, ip, region, ver, sys string
-		if err := rows.Scan(&name, &ip, &region, &ver, &sys); err != nil || name == "" {
-			continue
+	ensureAgent := func(name, ip, region, ver, sys string, lastSeen int64) {
+		if name == "" {
+			return
 		}
 		if _, exists := agents[name]; exists {
-			continue
+			return
+		}
+		if region == "" {
+			region = "🌍 --"
 		}
 		agents[name] = &AgentInfo{
 			Name:      name,
@@ -300,18 +300,42 @@ func loadAgentsNoLock() {
 			Region:    region,
 			Version:   ver,
 			SysStatus: sys,
+			LastSeen:  lastSeen,
 			IsOnline:  false,
 		}
+	}
+
+	if db != nil {
+		rows, err := db.Query("SELECT name, COALESCE(remote_ip,''), COALESCE(region,''), COALESCE(version,''), COALESCE(sys_status,''), COALESCE(last_seen,0) FROM agents")
+		if err == nil {
+			for rows.Next() {
+				var name, ip, region, ver, sys string
+				var lastSeen int64
+				if err := rows.Scan(&name, &ip, &region, &ver, &sys, &lastSeen); err != nil {
+					continue
+				}
+				ensureAgent(name, ip, region, ver, sys, lastSeen)
+			}
+			rows.Close()
+		}
+	}
+
+	for name := range config.AgentTokens {
+		ensureAgent(name, "", "", "", "", 0)
+	}
+	for name := range config.AgentAddTimes {
+		ensureAgent(name, "", "", "", "", 0)
 	}
 }
 
 // upsertAgentRecordNoLock 持久化节点基础信息（不含在线状态，在线状态以内存连接为准）。
-// 调用方必须持有 mu。
+// last_seen 每次写入都刷新为当前时间，用于离线节点展示「最后在线」。调用方必须持有 mu。
 func upsertAgentRecordNoLock(a *AgentInfo) {
 	if db == nil || a == nil || a.Name == "" {
 		return
 	}
 	now := time.Now().Unix()
+	a.LastSeen = now
 	_, _ = db.Exec(`INSERT INTO agents (name, remote_ip, region, version, sys_status, last_seen, created_at)
 		VALUES (?,?,?,?,?,?,?)
 		ON CONFLICT(name) DO UPDATE SET

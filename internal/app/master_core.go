@@ -151,6 +151,7 @@ func runMaster() {
 	http.HandleFunc("/group/delete", authMiddleware(handleDeleteGroup))
 	http.HandleFunc("/delete_agent", authMiddleware(handleDeleteAgent))
 	http.HandleFunc("/update_settings", authMiddleware(handleUpdateSettings))
+	http.HandleFunc("/test_tg", authMiddleware(handleTestTelegram))
 	http.HandleFunc("/download_config", authMiddleware(handleDownloadConfig))
 	http.HandleFunc("/upload_config", authMiddleware(handleUploadConfig))
 	http.HandleFunc("/export_logs", authMiddleware(handleExportLogs))
@@ -243,9 +244,9 @@ func flushDailyStats() {
 }
 
 func handleGenAgentToken(w http.ResponseWriter, r *http.Request) {
-	name := r.URL.Query().Get("name")
-	if name == "" {
-		w.Write([]byte(""))
+	name, err := validateAgentName(r.URL.Query().Get("name"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -419,11 +420,12 @@ func broadcastLoop() {
 		for _, r := range rules {
 			currentTx += r.TotalTx
 			currentRx += r.TotalRx
+			total := r.TotalTx + r.TotalRx
 			ruleData = append(ruleData, RuleStatusData{
 				ID:            r.ID,
 				Name:          r.Note,
 				Group:         r.Group,
-				Total:         r.TotalTx + r.TotalRx,
+				Total:         total,
 				Tx:            r.TotalTx,
 				Rx:            r.TotalRx,
 				UserCount:     r.UserCount,
@@ -431,6 +433,9 @@ func broadcastLoop() {
 				Status:        r.TargetStatus,
 				Latency:       r.TargetLatency,
 				BridgeLatency: r.BridgeLatency,
+				Disabled:      r.Disabled,
+				Exhausted:     r.TrafficLimit > 0 && total >= r.TrafficLimit,
+				Probed:        r.HealthKnown,
 			})
 		}
 		mu.Unlock()
@@ -572,7 +577,7 @@ func handleAgentConn(conn net.Conn) {
 	if old, exists := agents[name]; exists && old.Region != "" && old.RemoteIP == remoteIP {
 		region = old.Region
 	}
-	agents[name] = &AgentInfo{Name: name, RemoteIP: remoteIP, Conn: conn, ConnectedAt: time.Now(), IsOnline: true, Version: reportedVersion, Region: region}
+	agents[name] = &AgentInfo{Name: name, RemoteIP: remoteIP, Conn: conn, ConnectedAt: time.Now(), IsOnline: true, Version: reportedVersion, Region: region, LastSeen: time.Now().Unix()}
 	// 节点一旦接入即写入持久化表：之后即使离线或 Master 重启，也保留在节点列表中显示离线
 	upsertAgentRecordNoLock(agents[name])
 	mu.Unlock()
@@ -650,6 +655,7 @@ func handleAgentConn(conn net.Conn) {
 	mu.Lock()
 	if curr, ok := agents[name]; ok && curr.Conn == conn {
 		curr.IsOnline = false // 不删除，仅标记离线，节点列表中保留并显示「离线」
+		curr.Conn = nil
 		upsertAgentRecordNoLock(curr)
 		mu.Unlock()
 		sendTelegram(fmt.Sprintf("🔴 节点下线通知\n名称: %s", tgEscape(name)))
@@ -774,6 +780,7 @@ func handleHealthReport(payload interface{}) {
 				if rules[i].ID == rid {
 					rules[i].TargetStatus = (rep.Latency >= 0)
 					rules[i].TargetLatency = rep.Latency
+					rules[i].HealthKnown = true
 					break
 				}
 			}

@@ -39,6 +39,10 @@ type LogicalRule struct {
 
 	BridgeLatency int64  `json:"-"`
 	EntryIP       string `json:"-"`
+
+	// HealthKnown 标记出口侧健康探测是否至少完成过一次。
+	// 未探测前 TargetStatus 恒为 false，面板据此区分「检测中」与「异常」。
+	HealthKnown bool `json:"-"`
 }
 
 type OpLog struct {
@@ -124,6 +128,7 @@ type AgentInfo struct {
 	Version     string     `json:"version"`
 	Region      string     `json:"region"`
 	IsOnline    bool       `json:"is_online"`
+	LastSeen    int64      `json:"-"`
 	writeMu     sync.Mutex `json:"-"`
 }
 
@@ -187,4 +192,9 @@ type RuleStatusData struct {
 	Status        bool   `json:"status"`
 	Latency       int64  `json:"latency"`
 	BridgeLatency int64  `json:"bridge_latency"`
+	// Disabled/Exhausted/Probed 让面板能实时区分已暂停、流量耗尽与尚未探测的规则，
+	// 而不是只能依赖 TargetStatus 把未探测的规则误显示成「异常」。
+	Disabled  bool `json:"disabled"`
+	Exhausted bool `json:"exhausted"`
+	Probed    bool `json:"probed"`
 }

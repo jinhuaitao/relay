@@ -16,10 +16,86 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
+// normalizeAgentPorts 校验并规范化 Agent 监听端口列表（逗号分隔）。
+// 允许带前导冒号（如 ":9999"），去重后按输入顺序输出。
+func normalizeAgentPorts(raw string) (string, error) {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		p = strings.TrimSpace(strings.TrimPrefix(p, ":"))
+		if p == "" {
+			continue
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return "", fmt.Errorf("Agent 监听端口 %q 不合法（1-65535）", p)
+		}
+		s := strconv.Itoa(n)
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return "", fmt.Errorf("至少需要配置一个 Agent 监听端口")
+	}
+	return strings.Join(out, ","), nil
+}
+
+// normalizeDomain 规范化域名输入：裁剪空白、去掉误填的协议头与末尾斜杠。
+func normalizeDomain(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	s = strings.TrimPrefix(s, "https://")
+	s = strings.TrimPrefix(s, "http://")
+	s = strings.TrimSuffix(s, "/")
+	if s == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(s, " \t\r\n/\\") {
+		return "", fmt.Errorf("域名 %q 格式不正确（只填写主机名，不要包含空格或路径）", raw)
+	}
+	return s, nil
+}
+
 func handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST 请求")
+		return
+	}
+
+	ports, err := normalizeAgentPorts(r.FormValue("agent_ports"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	panelDomain, err := normalizeDomain(r.FormValue("panel_domain"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "面板访问域名: "+err.Error())
+		return
+	}
+	nodeDomain, err := normalizeDomain(r.FormValue("master_domain"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "节点通信域名: "+err.Error())
+		return
+	}
+	newUser := strings.TrimSpace(r.FormValue("web_user"))
+	if newUser != "" {
+		if utf8.RuneCountInString(newUser) > 64 || strings.ContainsAny(newUser, "\r\n\t") {
+			writeJSONError(w, http.StatusBadRequest, "管理员账号不合法（最多 64 个字符，且不能包含控制字符）")
+			return
+		}
+	}
+	newPass := r.FormValue("password")
+	if newPass != "" && strings.TrimSpace(newPass) == "" {
+		writeJSONError(w, http.StatusBadRequest, "新密码不能全为空白字符")
 		return
 	}
 
@@ -28,29 +104,34 @@ func handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	oldMasterDomain := config.MasterDomain
 	oldPorts := config.AgentPorts
 
-	if p := r.FormValue("password"); p != "" {
-		newHash, err := hashPasswordBcrypt(p)
+	passwordChanged := false
+	if newUser != "" {
+		config.WebUser = newUser
+	}
+	if newPass != "" {
+		newHash, err := hashPasswordBcrypt(newPass)
 		if err != nil {
 			mu.Unlock()
-			json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "口令处理失败"})
+			writeJSONError(w, http.StatusInternalServerError, "口令处理失败")
 			return
 		}
 		config.WebPass = newHash
+		passwordChanged = true
 	}
-	config.AgentPorts = r.FormValue("agent_ports")
-	config.MasterDomain = r.FormValue("master_domain")
-	config.PanelDomain = r.FormValue("panel_domain")
+	config.AgentPorts = ports
+	config.MasterDomain = nodeDomain
+	config.PanelDomain = panelDomain
 	// TG 凭证必须清洗首尾空白：带空格的 Chat ID 会导致所有身份校验恒不相等，
 	// 表现为机器人"完全不响应"
 	config.TgBotToken = strings.TrimSpace(r.FormValue("tg_bot_token"))
 	config.TgChatID = strings.TrimSpace(r.FormValue("tg_chat_id"))
-	config.GithubClientID = r.FormValue("github_client_id")
-	config.GithubClientSecret = r.FormValue("github_client_secret")
-	config.GithubAllowedUsers = r.FormValue("github_allowed_users")
-	config.R2AccessKey = r.FormValue("r2_access_key")
-	config.R2SecretKey = r.FormValue("r2_secret_key")
-	config.R2Endpoint = r.FormValue("r2_endpoint")
-	config.R2Bucket = r.FormValue("r2_bucket")
+	config.GithubClientID = strings.TrimSpace(r.FormValue("github_client_id"))
+	config.GithubClientSecret = strings.TrimSpace(r.FormValue("github_client_secret"))
+	config.GithubAllowedUsers = strings.TrimSpace(r.FormValue("github_allowed_users"))
+	config.R2AccessKey = strings.TrimSpace(r.FormValue("r2_access_key"))
+	config.R2SecretKey = strings.TrimSpace(r.FormValue("r2_secret_key"))
+	config.R2Endpoint = strings.TrimSpace(r.FormValue("r2_endpoint"))
+	config.R2Bucket = strings.TrimSpace(r.FormValue("r2_bucket"))
 
 	if rd := r.FormValue("traffic_reset_day"); rd != "" {
 		d, _ := strconv.Atoi(rd)
@@ -64,6 +145,19 @@ func handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 
 	saveSettingsNoLock()
 
+	if passwordChanged {
+		// 改密后吊销其他设备上的登录会话，仅保留当前浏览器，避免旧会话长期有效
+		keep := ""
+		if c, err := r.Cookie("sid"); err == nil {
+			keep = c.Value
+		}
+		for sid := range sessions {
+			if sid != keep {
+				delete(sessions, sid)
+			}
+		}
+	}
+
 	newPanelDomain := config.PanelDomain
 	newMasterDomain := config.MasterDomain
 	newPorts := config.AgentPorts
@@ -75,9 +169,10 @@ func handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"success":       true,
-		"need_restart":  needRestart,
-		"redirect_host": newPanelDomain,
+		"success":          true,
+		"need_restart":     needRestart,
+		"redirect_host":    newPanelDomain,
+		"password_changed": passwordChanged,
 	})
 
 	if needRestart {
@@ -86,6 +181,34 @@ func handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			doRestart()
 		}()
 	}
+}
+
+// handleTestTelegram 同步发送一条 Telegram 测试消息，让管理员在保存配置后
+// 立刻确认 Bot Token 与 Chat ID 是否配对可用，而不用等下一次真实告警。
+func handleTestTelegram(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST 请求")
+		return
+	}
+	mu.Lock()
+	token := strings.TrimSpace(config.TgBotToken)
+	chatID := strings.TrimSpace(config.TgChatID)
+	mu.Unlock()
+	if token == "" || chatID == "" {
+		writeJSONError(w, http.StatusBadRequest, "请先填写 Bot Token 与 Chat ID 并保存配置")
+		return
+	}
+	_, detail := tgCall("sendMessage", map[string]interface{}{
+		"chat_id":    chatID,
+		"text":       "✅ <b>GoRelay Pro</b>\n这是一条测试消息，说明 Telegram 通知配置正常。",
+		"parse_mode": "HTML",
+	}, 10*time.Second)
+	if detail != "" {
+		writeJSON(w, map[string]interface{}{"success": false, "error": "发送失败: " + detail})
+		return
+	}
+	addLog(r, "测试通知", "已发送 Telegram 测试消息")
+	writeJSON(w, map[string]interface{}{"success": true})
 }
 
 // snapshotDB 生成一份内容一致、可直接打开的数据库快照。
@@ -182,7 +305,8 @@ func validateBackupDB(path string) error {
 }
 
 func handleUploadConfig(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST 请求")
 		return
 	}
 
@@ -243,10 +367,18 @@ func handleUploadConfig(w http.ResponseWriter, r *http.Request) {
 	// 3. 重新初始化数据库连接
 	initDB()
 
-	// 4. 解锁！必须在 loadConfig 之前解锁，避免内部循环锁死锁
+	// 4. 清理内存中残留的离线节点，loadConfig 会按恢复后的数据库重新加载；
+	//    在线连接保持不变（它们的连接本身仍然有效）。
+	for name, a := range agents {
+		if !a.IsOnline {
+			delete(agents, name)
+		}
+	}
+
+	// 5. 解锁！必须在 loadConfig 之前解锁，避免内部循环锁死锁
 	mu.Unlock()
 
-	// 5. 将新数据库中的配置重新加载到内存中
+	// 6. 将新数据库中的配置重新加载到内存中
 	loadConfig()
 
 	// 获取恢复后的新面板域名
@@ -256,7 +388,7 @@ func handleUploadConfig(w http.ResponseWriter, r *http.Request) {
 
 	addLog(r, "恢复配置", "已通过校验并恢复数据库备份")
 
-	// 6. 响应前端成功，并下发新的重定向域名
+	// 7. 响应前端成功，并下发新的重定向域名
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"success":       true,
 		"redirect_host": newPanelDomain,
@@ -278,11 +410,13 @@ func handleExportLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	b, _ := json.MarshalIndent(logs, "", "  ")
 	w.Header().Set("Content-Disposition", "attachment; filename=logs.json")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Write(b)
 }
 
 func handleClearLogs(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST 请求")
 		return
 	}
 	if db != nil {
@@ -312,7 +446,8 @@ func handleExportRules(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleImportRules(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST 请求")
 		return
 	}
 	file, _, err := r.FormFile("rules_file")
@@ -323,53 +458,99 @@ func handleImportRules(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 
 	var importedRules []LogicalRule
-	if err := json.NewDecoder(file).Decode(&importedRules); err != nil {
+	if err := json.NewDecoder(io.LimitReader(file, 8<<20)).Decode(&importedRules); err != nil {
 		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "解析 JSON 格式失败，请确保文件正确"})
 		return
 	}
 
-	// 导入前校验：ID 必须非空且唯一；桥端口冲突时重新分配，
-	// 避免脏数据造成规则互相覆盖或监听端口打架
+	// 导入前校验：ID 必须非空且唯一；入口端口/协议/目标地址/限额等字段
+	// 与手工新建走同一套校验；桥端口冲突时重新分配，避免脏数据造成规则互相覆盖或监听端口打架。
 	seenIDs := make(map[string]bool, len(importedRules))
 	usedPorts := make(map[string]bool, len(importedRules)*2)
 	usedEndpoints := make(map[string]bool, len(importedRules)*2)
+	fail := func(msg string) {
+		writeJSONError(w, http.StatusBadRequest, "导入文件校验失败: "+msg)
+	}
 	for i := range importedRules {
-		rid := importedRules[i].ID
+		rid := strings.TrimSpace(importedRules[i].ID)
 		if rid == "" || seenIDs[rid] {
-			json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "导入文件存在空或重复的规则 ID，已拒绝"})
+			writeJSONError(w, http.StatusBadRequest, "导入文件存在空或重复的规则 ID，已拒绝")
 			return
 		}
+		importedRules[i].ID = rid
 		seenIDs[rid] = true
 
+		proto, perr := normalizeProtocol(importedRules[i].Protocol)
+		if perr != nil {
+			fail(perr.Error())
+			return
+		}
+		importedRules[i].Protocol = proto
+
+		tip, tport, terr := validateTargets(importedRules[i].TargetIP, importedRules[i].TargetPort)
+		if terr != nil {
+			fail(terr.Error())
+			return
+		}
+		importedRules[i].TargetIP, importedRules[i].TargetPort = tip, tport
+
+		if importedRules[i].TrafficLimit < 0 || importedRules[i].SpeedLimit < 0 {
+			fail("流量/速度限制不能为负数")
+			return
+		}
+		importedRules[i].LBStrategy = normalizeLBStrategy(importedRules[i].LBStrategy)
+		importedRules[i].Note = strings.TrimSpace(importedRules[i].Note)
+		if utf8.RuneCountInString(importedRules[i].Note) > maxRuleNoteRunes {
+			fail(fmt.Sprintf("规则名称过长（最多 %d 个字符）", maxRuleNoteRunes))
+			return
+		}
+
+		entryAgent := strings.TrimSpace(importedRules[i].EntryAgent)
+		exitAgent := strings.TrimSpace(importedRules[i].ExitAgent)
+		if exitAgent == "" {
+			fail("出口节点不能为空")
+			return
+		}
+		importedRules[i].EntryAgent = entryAgent
+		importedRules[i].ExitAgent = exitAgent
+
 		// 与手工新建同样校验入口端口：同一节点上重复监听会在 Agent 侧静默失败
-		port, err := validateEntryPort(importedRules[i].EntryAgent, importedRules[i].EntryPort, usedEndpoints)
+		port, err := validateEntryPort(entryAgent, importedRules[i].EntryPort, usedEndpoints)
 		if err != nil {
-			json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "导入文件校验失败: " + err.Error()})
+			fail(err.Error())
 			return
 		}
 		importedRules[i].EntryPort = port
-		usedEndpoints[endpointKey(importedRules[i].EntryAgent, port)] = true
+		usedEndpoints[endpointKey(entryAgent, port)] = true
 		usedPorts[port] = true
 
 		// 分组名同样需要规范化，避免导入文件带入空白/保留名/控制字符
 		group, gerr := normalizeGroupName(importedRules[i].Group)
 		if gerr != nil {
-			json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "导入文件校验失败: " + gerr.Error()})
+			fail(gerr.Error())
 			return
 		}
 		importedRules[i].Group = group
 	}
 	for i := range importedRules {
-		bp := importedRules[i].BridgePort
-		if bp == "" || usedPorts[bp] {
-			bp = assignBridgePort(usedPorts)
+		exitAgent := importedRules[i].ExitAgent
+		bp := strings.TrimSpace(importedRules[i].BridgePort)
+		n, err := strconv.Atoi(bp)
+		if err != nil || n < 1 || n > 65535 || usedPorts[bp] || usedEndpoints[endpointKey(exitAgent, bp)] {
+			bp = pickBridgePortForAgent(exitAgent, usedPorts, usedEndpoints)
 			if bp == "" {
 				json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "无可用桥端口，已拒绝导入"})
 				return
 			}
-			importedRules[i].BridgePort = bp
 		}
+		importedRules[i].BridgePort = bp
 		usedPorts[bp] = true
+		usedEndpoints[endpointKey(exitAgent, bp)] = true
+		// 运行期探测状态不随文件导入
+		importedRules[i].HealthKnown = false
+		importedRules[i].TargetStatus = false
+		importedRules[i].TargetLatency = 0
+		importedRules[i].BridgeLatency = 0
 	}
 
 	mu.Lock()
@@ -389,7 +570,8 @@ func handleImportRules(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleRestart(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST 请求")
 		return
 	}
 	addLog(r, "重启服务", "管理员触发了系统重启")

@@ -859,6 +859,8 @@ input:disabled { opacity: 0.65; cursor: not-allowed; }
    14 · 移动端导航
    ============================================================ */
 .mobile-nav { display: none; }
+/* 仅移动端显示的控件（侧边栏隐藏后，退出登录入口移到顶栏） */
+.mobile-only { display: none !important; }
 
 /* ============================================================
    15 · 响应式
@@ -869,6 +871,7 @@ input:disabled { opacity: 0.65; cursor: not-allowed; }
 }
 @media (max-width: 960px) {
     .sidebar { display: none; }
+    .mobile-only { display: grid !important; }
     .header { height: 60px; padding: 0 16px; position: sticky; top: 0; z-index: 30; }
     .page-title { font-size: 17px; }
     .page-sub { display: none; }
@@ -1134,6 +1137,7 @@ tbody tr { transition: background .16s ease; }
             <div class="live-pill" id="live-pill"><span class="live-dot"></span><span>实时同步</span></div>
             <a href="https://github.com/jinhuaitao/relay" target="_blank" class="icon-btn" title="GitHub 仓库"><i class="ri-github-line"></i></a>
             <button class="icon-btn" onclick="toggleTheme()" title="切换明暗主题"><i class="ri-moon-line" id="theme-icon"></i></button>
+            <a href="/logout" class="icon-btn mobile-only" title="退出登录"><i class="ri-logout-box-r-line"></i></a>
         </div>
     </header>
 
@@ -1184,7 +1188,7 @@ tbody tr { transition: background .16s ease; }
                         <span class="kpi-label">节点 / 规则</span>
                         <span class="kpi-icon warn"><i class="ri-cpu-line"></i></span>
                     </div>
-                    <div class="kpi-value">{{.OnlineAgents}}<span class="kpi-value-sub">/ {{len .Rules}}</span></div>
+                    <div class="kpi-value"><span id="kpi-online">{{.OnlineAgents}}</span><span class="kpi-value-sub">/ <span id="kpi-rules">{{len .Rules}}</span></span></div>
                     <div class="kpi-foot"><i class="ri-server-line"></i> 在线节点 / 转发规则</div>
                 </div>
             </div>
@@ -1246,6 +1250,17 @@ tbody tr { transition: background .16s ease; }
                             </tr>
                         </thead>
                         <tbody id="rule-monitor-body">
+                            {{if not .Rules}}
+                            <tr data-empty="1">
+                                <td colspan="4">
+                                    <div class="empty-state">
+                                        <div class="empty-icon"><i class="ri-route-line"></i></div>
+                                        <div class="empty-title">还没有转发规则</div>
+                                        <div class="empty-desc">前往「转发管理」创建第一条链路后，这里会实时展示每条规则的上传 / 下载速率</div>
+                                    </div>
+                                </td>
+                            </tr>
+                            {{end}}
                             {{$currentGroup := "INIT_h7&^"}}
                             {{range .Rules}}
                             {{if ne .Group $currentGroup}}
@@ -1346,6 +1361,18 @@ tbody tr { transition: background .16s ease; }
                             </tr>
                         </thead>
                         <tbody>
+                        {{if not .Rules}}
+                        <tr>
+                            <td colspan="6">
+                                <div class="empty-state">
+                                    <div class="empty-icon"><i class="ri-route-line"></i></div>
+                                    <div class="empty-title">还没有转发规则</div>
+                                    <div class="empty-desc">入口节点监听端口后，将流量转发到目标地址；支持 TCP / UDP 与多目标负载均衡</div>
+                                    <div style="margin-top:16px"><button class="btn" onclick="openAddModal()"><i class="ri-add-line"></i> 添加第一条规则</button></div>
+                                </div>
+                            </td>
+                        </tr>
+                        {{end}}
                         {{$currentGroup := "INIT_h7&^"}}
                         {{range .Rules}}
                         {{if ne .Group $currentGroup}}
@@ -1400,9 +1427,9 @@ tbody tr { transition: background .16s ease; }
                                 {{end}}
                             </td>
                             <td>
-                                {{if .Disabled}}<span class="badge neutral"><span class="status-dot"></span> 已暂停</span>
-                                {{else if and (gt .TrafficLimit 0) (ge (add .TotalTx .TotalRx) .TrafficLimit)}}<span class="badge danger"><span class="status-dot"></span> 流量耗尽</span>
-                                {{else}}<span class="badge success"><span class="status-dot pulse" id="rule-status-dot-{{.ID}}"></span> 运行中</span>{{end}}
+                                {{if .Disabled}}<span class="badge neutral" id="rule-status-badge-{{.ID}}"><span class="status-dot"></span> 已暂停</span>
+                                {{else if and (gt .TrafficLimit 0) (ge (add .TotalTx .TotalRx) .TrafficLimit)}}<span class="badge danger" id="rule-status-badge-{{.ID}}"><span class="status-dot"></span> 流量耗尽</span>
+                                {{else}}<span class="badge success" id="rule-status-badge-{{.ID}}"><span class="status-dot pulse"></span> 运行中</span>{{end}}
                             </td>
                             <td>
                                 <div class="row-actions" style="justify-content:flex-end">
@@ -1440,6 +1467,7 @@ tbody tr { transition: background .16s ease; }
                     <div class="field">
                         <label><i class="ri-global-line"></i> 连接域名</label>
                         <input value="{{.MasterDomain}}" disabled title="为保证安全，Agent 节点已强制使用域名 + TLS 加密连接">
+                        {{if not .MasterDomain}}<div class="hint warn"><i class="ri-alert-line"></i> 尚未配置节点通信域名，生成命令时会提示输入服务器 IP</div>{{end}}
                     </div>
                     <div class="field">
                         <label><i class="ri-plug-line"></i> 通信端口</label>
@@ -1510,7 +1538,12 @@ tbody tr { transition: background .16s ease; }
                                     <span class="badge neutral"><span class="status-dot"></span> 离线</span>
                                     {{end}}
                                 </td>
-                                <td><div class="rule-name">{{.Name}}</div></td>
+                                <td>
+                                    <div class="rule-name">{{.Name}}</div>
+                                    {{if and (not .IsOnline) .LastSeen}}
+                                    <div class="td-meta" style="margin-top:4px"><i class="ri-time-line"></i> 最后在线 {{timeAgo .LastSeen}}</div>
+                                    {{end}}
+                                </td>
                                 <td><span class="chip plain">{{if .Region}}{{.Region}}{{else}}未知区域{{end}}</span></td>
                                 <td><span class="chip">{{if .Version}}{{.Version}}{{else}}—{{end}}</span></td>
                                 <td><span class="chip clickable" onclick="copyText('{{.RemoteIP}}')" title="点击复制">{{.RemoteIP}}</span></td>
@@ -1576,6 +1609,11 @@ tbody tr { transition: background .16s ease; }
                     <button class="btn secondary sm log-filter-btn" data-cat="rule" onclick="filterLogs('rule')">规则</button>
                     <button class="btn secondary sm log-filter-btn" data-cat="config" onclick="filterLogs('config')">配置</button>
                     <button class="btn secondary sm log-filter-btn" data-cat="system" onclick="filterLogs('system')">系统</button>
+                    <div class="search" style="flex:1 1 180px;max-width:260px;margin-left:auto">
+                        <i class="ri-search-line"></i>
+                        <input id="logSearch" placeholder="搜索时间、IP、操作或详情…" oninput="window.logQuery=this.value;renderLogs()" style="height:30px;font-size:12px">
+                    </div>
+                    <span id="log-count" class="card-sub" style="margin:0;align-self:center;white-space:nowrap"></span>
                 </div>
 
                 <div class="table-wrap">
@@ -1699,12 +1737,15 @@ tbody tr { transition: background .16s ease; }
 
                         <div id="tab-notify" class="settings-content">
                             <div class="setting-block">
-                                <div class="sb-head">
-                                    <i class="ri-telegram-fill"></i>
-                                    <div>
-                                        <h4>Telegram 机器人与自动任务</h4>
-                                        <p>接收流量预警、执行远程操作，并自动接收数据库备份</p>
+                                <div class="sb-row" style="margin-bottom:14px">
+                                    <div class="sb-head" style="margin-bottom:0">
+                                        <i class="ri-telegram-fill"></i>
+                                        <div>
+                                            <h4>Telegram 机器人与自动任务</h4>
+                                            <p>接收流量预警、执行远程操作，并自动接收数据库备份</p>
+                                        </div>
                                     </div>
+                                    <button type="button" class="btn secondary sm" onclick="testTelegram(this)" title="使用已保存的配置发送一条测试消息"><i class="ri-send-plane-line"></i> 发送测试</button>
                                 </div>
                                 <div class="form-grid">
                                     <div class="field">
@@ -1824,13 +1865,26 @@ tbody tr { transition: background .16s ease; }
                                 <div class="sb-head">
                                     <i class="ri-lock-password-line"></i>
                                     <div>
-                                        <h4>面板密码</h4>
-                                        <p>留空则保持当前密码不变</p>
+                                        <h4>管理员凭据</h4>
+                                        <p>修改登录账号或密码；新密码留空则保持不变</p>
                                     </div>
                                 </div>
-                                <div class="field">
-                                    <label>新密码</label>
-                                    <input type="password" name="password" placeholder="输入新密码" autocomplete="new-password">
+                                <div class="form-grid">
+                                    <div class="field">
+                                        <label>管理员账号</label>
+                                        <input name="web_user" value="{{.User}}" maxlength="64" autocomplete="username" placeholder="登录用户名">
+                                    </div>
+                                    <div class="field">
+                                        <label>新密码</label>
+                                        <input type="password" name="password" id="newPassword" placeholder="留空保持当前密码" autocomplete="new-password">
+                                    </div>
+                                    <div class="field span-2">
+                                        <label>确认新密码</label>
+                                        <input type="password" id="confirmPassword" placeholder="再次输入新密码" autocomplete="new-password">
+                                    </div>
+                                </div>
+                                <div style="font-size:11.5px;color:var(--text-3);margin-top:10px;line-height:1.6">
+                                    <i class="ri-shield-check-line" style="color:var(--ok-text)"></i> 修改密码后，其他设备上的登录会话会立即失效，仅当前浏览器保持登录。
                                 </div>
                             </div>
 
@@ -1843,7 +1897,7 @@ tbody tr { transition: background .16s ease; }
                                             <p>当前版本 <span class="mono" style="color:var(--text-2)">{{.Version}}</span><span id="new-version-text" style="color:var(--warn-text);display:none;margin-left:8px;font-weight:600"></span></p>
                                         </div>
                                     </div>
-                                    <button type="button" class="btn sm" onclick="updateSystem()" id="btn-update">检查更新</button>
+                                    <button type="button" class="btn sm" onclick="onUpdateBtnClick()" id="btn-update">检查更新</button>
                                 </div>
                             </div>
                         </div>
@@ -1886,73 +1940,84 @@ tbody tr { transition: background .16s ease; }
         </div>
 
         <form action="/add" method="POST">
-            <div class="form-grid">
-                <div class="field">
-                    <label>规则名称</label>
-                    <input name="note" placeholder="例如 Steam 加速" required>
-                </div>
-                <div class="field">
-                    <label>分组</label>
-                    <div class="select-wrap">
-                        <select name="group" id="add_group_select">
-                            <option value="">默认分组</option>
-                            {{range .Groups}}<option value="{{.}}">{{.}}</option>{{end}}
-                        </select>
-                        <i class="ri-arrow-down-s-line"></i>
+                <div class="form-grid">
+                    <div class="field">
+                        <label>规则名称</label>
+                        <input name="note" placeholder="例如 Steam 加速" maxlength="100" required>
+                    </div>
+                    <div class="field">
+                        <label>分组</label>
+                        <div class="select-wrap">
+                            <select name="group" id="add_group_select">
+                                <option value="">默认分组</option>
+                                {{range .Groups}}<option value="{{.}}">{{.}}</option>{{end}}
+                            </select>
+                            <i class="ri-arrow-down-s-line"></i>
+                        </div>
+                    </div>
+
+                    <div class="field">
+                        <label>入口节点</label>
+                        <div class="select-wrap">
+                            <select name="entry_agent" required>{{range .Agents}}<option value="{{.Name}}">{{.Name}}{{if not .IsOnline}}（离线）{{end}}</option>{{end}}</select>
+                            <i class="ri-arrow-down-s-line"></i>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <label>入口端口</label>
+                        <input type="number" name="entry_port" min="1" max="65535" placeholder="10000" required>
+                    </div>
+
+                    <div class="field">
+                        <label>出口节点</label>
+                        <div class="select-wrap">
+                            <select name="exit_agent" required>{{range .Agents}}<option value="{{.Name}}">{{.Name}}{{if not .IsOnline}}（离线）{{end}}</option>{{end}}</select>
+                            <i class="ri-arrow-down-s-line"></i>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <label>协议</label>
+                        <div class="select-wrap">
+                            <select name="protocol">
+                                <option value="tcp">TCP</option>
+                                <option value="udp">UDP</option>
+                                <option value="both">TCP + UDP</option>
+                            </select>
+                            <i class="ri-arrow-down-s-line"></i>
+                        </div>
+                    </div>
+
+                    <div class="field span-2">
+                        <label>目标地址</label>
+                        <input name="target_ip" placeholder="IP 或域名，多个目标用英文逗号分隔" required>
+                        <div class="hint">多个目标配合负载均衡策略使用，例如 1.1.1.1,2.2.2.2</div>
+                    </div>
+                    <div class="field">
+                        <label>目标端口</label>
+                        <input type="number" name="target_port" min="1" max="65535" placeholder="443" required>
+                    </div>
+                    <div class="field">
+                        <label>负载均衡策略</label>
+                        <div class="select-wrap">
+                            <select name="lb_strategy">
+                                <option value="random">随机分配 (Random)</option>
+                                <option value="rr">轮询分配 (Round Robin)</option>
+                                <option value="least_conn">最少连接 (Least Conn)</option>
+                                <option value="fastest">最低延迟 (Fastest)</option>
+                            </select>
+                            <i class="ri-arrow-down-s-line"></i>
+                        </div>
+                    </div>
+
+                    <div class="field">
+                        <label>流量限制 (GB)</label>
+                        <input type="number" step="0.1" min="0" name="traffic_limit" placeholder="0 表示不限制">
+                    </div>
+                    <div class="field">
+                        <label>速度限制 (MB/s)</label>
+                        <input type="number" step="0.1" min="0" name="speed_limit" placeholder="0 表示不限制">
                     </div>
                 </div>
-
-                <div class="field">
-                    <label>入口节点</label>
-                    <div class="select-wrap">
-                        <select name="entry_agent">{{range .Agents}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select>
-                        <i class="ri-arrow-down-s-line"></i>
-                    </div>
-                </div>
-                <div class="field">
-                    <label>入口端口</label>
-                    <input type="number" name="entry_port" placeholder="10000" required>
-                </div>
-
-                <div class="field">
-                    <label>出口节点</label>
-                    <div class="select-wrap">
-                        <select name="exit_agent">{{range .Agents}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select>
-                        <i class="ri-arrow-down-s-line"></i>
-                    </div>
-                </div>
-                <div class="field">
-                    <label>协议</label>
-                    <div class="select-wrap">
-                        <select name="protocol">
-                            <option value="tcp">TCP</option>
-                            <option value="udp">UDP</option>
-                            <option value="both">TCP + UDP</option>
-                        </select>
-                        <i class="ri-arrow-down-s-line"></i>
-                    </div>
-                </div>
-
-                <div class="field">
-                    <label>目标地址</label>
-                    <input name="target_ip" placeholder="IP 或域名" required>
-                </div>
-                <div class="field">
-                    <label>目标端口</label>
-                    <input type="number" name="target_port" placeholder="443" required>
-                </div>
-
-                <div class="field">
-                    <label>流量限制 (GB)</label>
-                    <input type="number" step="0.1" name="traffic_limit" placeholder="0 表示不限制">
-                </div>
-                <div class="field">
-                    <label>速度限制 (MB/s)</label>
-                    <input type="number" step="0.1" name="speed_limit" placeholder="0 表示不限制">
-                </div>
-
-                <div style="display:none"><select name="lb_strategy"><option value="random">random</option></select></div>
-            </div>
 
             <div class="modal-foot">
                 <button type="button" class="btn secondary" onclick="closeAddModal()">取消</button>
@@ -1987,15 +2052,15 @@ tbody tr { transition: background .16s ease; }
                 </div>
                 <div class="field">
                     <label>入口节点</label>
-                    <div class="select-wrap"><select name="entry_agent" id="e_entry">{{range .Agents}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select><i class="ri-arrow-down-s-line"></i></div>
+                    <div class="select-wrap"><select name="entry_agent" id="e_entry">{{range .Agents}}<option value="{{.Name}}">{{.Name}}{{if not .IsOnline}}（离线）{{end}}</option>{{end}}</select><i class="ri-arrow-down-s-line"></i></div>
                 </div>
                 <div class="field">
                     <label>入口端口</label>
-                    <input type="number" name="entry_port" id="e_eport">
+                    <input type="number" name="entry_port" id="e_eport" min="1" max="65535">
                 </div>
                 <div class="field">
                     <label>出口节点</label>
-                    <div class="select-wrap"><select name="exit_agent" id="e_exit">{{range .Agents}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select><i class="ri-arrow-down-s-line"></i></div>
+                    <div class="select-wrap"><select name="exit_agent" id="e_exit">{{range .Agents}}<option value="{{.Name}}">{{.Name}}{{if not .IsOnline}}（离线）{{end}}</option>{{end}}</select><i class="ri-arrow-down-s-line"></i></div>
                 </div>
                 <div class="field">
                     <label>协议</label>
@@ -2014,7 +2079,7 @@ tbody tr { transition: background .16s ease; }
                 </div>
                 <div class="field">
                     <label>目标端口</label>
-                    <input type="number" name="target_port" id="e_tport">
+                    <input type="number" name="target_port" id="e_tport" min="1" max="65535">
                 </div>
                 <div class="field">
                     <label>负载均衡策略</label>
@@ -2030,11 +2095,11 @@ tbody tr { transition: background .16s ease; }
                 </div>
                 <div class="field">
                     <label>流量限额 (GB)</label>
-                    <input type="number" step="0.1" name="traffic_limit" id="e_limit">
+                    <input type="number" step="0.1" min="0" name="traffic_limit" id="e_limit">
                 </div>
                 <div class="field">
                     <label>速度限制 (MB/s)</label>
-                    <input type="number" step="0.1" name="speed_limit" id="e_speed">
+                    <input type="number" step="0.1" min="0" name="speed_limit" id="e_speed">
                 </div>
             </div>
 
@@ -2139,10 +2204,12 @@ tbody tr { transition: background .16s ease; }
        ============================================================ */
     var m_domain = "{{.MasterDomain}}", dwUrl = "{{.DownloadURL}}", is_tls = {{.IsTLS}};
     var initialRules = [{{range .Rules}}{n:"{{.Note}}",t:{{add .TotalTx .TotalRx}}},{{end}}];
+    var initialLogs = {{.LogsJSON}};
     var lastRuleStats = {};
     var ruleCharts = {};
     var chart = null, pieChart = null, dailyChart = null;
     var dailyChartType = 'bar';
+    var updateInfo = { checked: false, hasUpdate: false };
 
     function cssVar(name) {
         return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -2308,7 +2375,7 @@ tbody tr { transition: background .16s ease; }
         settings: ['系统设置', '网络、安全、通知与外观配置']
     };
 
-    function nav(id, el) {
+    function nav(id, el, skipPush) {
         document.querySelectorAll('.page').forEach(function (e) { e.classList.remove('active'); });
         var page = document.getElementById(id);
         if (page) page.classList.add('active');
@@ -2329,7 +2396,7 @@ tbody tr { transition: background .16s ease; }
         var mBtn = document.querySelector('.mobile-nav .nav-btn[onclick*="' + id + '"]');
         if (mBtn) mBtn.classList.add('active');
 
-        if (location.hash !== '#' + id) {
+        if (!skipPush && location.hash !== '#' + id) {
             if (history.pushState) history.pushState(null, null, '#' + id);
             else location.hash = '#' + id;
         }
@@ -2338,16 +2405,29 @@ tbody tr { transition: background .16s ease; }
     }
     function initTab() {
         var hash = window.location.hash.substring(1);
-        if (hash && document.getElementById(hash)) nav(hash);
+        if (hash && document.getElementById(hash)) nav(hash, null, true);
     }
     initTab();
+    // 浏览器前进/后退会改变 hash 但不重新加载页面，需要同步切回对应页面
+    window.addEventListener('hashchange', function () {
+        var id = window.location.hash.substring(1);
+        if (id && document.getElementById(id)) nav(id, null, true);
+        else if (!id) nav('dashboard', null, true);
+    });
 
     function switchSettingsTab(tabId, el) {
         document.querySelectorAll('.settings-tab').forEach(function (t) { t.classList.remove('active'); });
         document.querySelectorAll('.settings-content').forEach(function (c) { c.classList.remove('active'); });
         if (el) el.classList.add('active');
+        else {
+            var tabs = document.querySelectorAll('.settings-tab');
+            for (var i = 0; i < tabs.length; i++) {
+                if ((tabs[i].getAttribute('onclick') || '').indexOf("'" + tabId + "'") >= 0) tabs[i].classList.add('active');
+            }
+        }
         var t = document.getElementById(tabId);
         if (t) t.classList.add('active');
+        try { localStorage.setItem('settingsTab', tabId); } catch (e) { }
     }
 
     /* ============================================================
@@ -2390,11 +2470,25 @@ tbody tr { transition: background .16s ease; }
     }
 
     function updateBatchUI() {
-        var cbs = document.querySelectorAll('.rule-cb:checked');
+        var all = document.querySelectorAll('.rule-cb');
+        var checked = document.querySelectorAll('.rule-cb:checked');
+        var visible = 0, visibleChecked = 0;
+        Array.prototype.forEach.call(all, function (cb) {
+            var tr = cb.closest('tr');
+            if (tr && tr.style.display !== 'none') {
+                visible++;
+                if (cb.checked) visibleChecked++;
+            }
+        });
         var bar = document.getElementById('batch-bar');
-        document.getElementById('sel-count').innerText = cbs.length;
-        if (cbs.length > 0) bar.classList.add('active');
-        else { bar.classList.remove('active'); document.getElementById('cb-all').checked = false; }
+        document.getElementById('sel-count').innerText = checked.length;
+        if (checked.length > 0) bar.classList.add('active');
+        else bar.classList.remove('active');
+        var master = document.getElementById('cb-all');
+        if (master) {
+            master.checked = visible > 0 && visibleChecked === visible;
+            master.indeterminate = visibleChecked > 0 && visibleChecked < visible;
+        }
     }
 
     function batchAction(action) {
@@ -2456,15 +2550,28 @@ tbody tr { transition: background .16s ease; }
     function closeAddModal() { closeModal('addRuleModal'); }
     function closeEdit() { closeModal('editModal'); }
 
+    function ensureSelectOption(sel, value) {
+        if (!sel || !value) return;
+        var exists = Array.prototype.some.call(sel.options, function (o) { return o.value === value; });
+        if (exists) return;
+        var opt = document.createElement('option');
+        opt.value = value; opt.text = value + '（已卸载）';
+        sel.appendChild(opt);
+    }
+
     function openEdit(id, group, note, entry, eport, exit, tip, tport, proto, limit, speed, lb) {
         if (group && group !== '') addGroupToUI(group);
+        var entrySel = document.getElementById('e_entry');
+        var exitSel = document.getElementById('e_exit');
+        ensureSelectOption(entrySel, entry);
+        ensureSelectOption(exitSel, exit);
         document.getElementById('e_id').value = id;
         document.getElementById('e_group').value = group;
         document.getElementById('e_group').dataset.prev = group || '';
         document.getElementById('e_note').value = note;
-        document.getElementById('e_entry').value = entry;
+        if (entrySel) entrySel.value = entry;
         document.getElementById('e_eport').value = eport;
-        document.getElementById('e_exit').value = exit;
+        if (exitSel) exitSel.value = exit;
         document.getElementById('e_tip').value = tip;
         document.getElementById('e_tport').value = tport;
         document.getElementById('e_proto').value = proto;
@@ -2674,6 +2781,7 @@ tbody tr { transition: background .16s ease; }
                 });
             }
         });
+        updateBatchUI();
     }
 
     document.addEventListener('DOMContentLoaded', function () {
@@ -2683,7 +2791,13 @@ tbody tr { transition: background .16s ease; }
         Array.prototype.forEach.call(document.querySelectorAll('.group-header'), function (h) {
             if (collapsed.indexOf(h.getAttribute('data-group')) >= 0) setGroupState(h, false);
         });
-        if (typeof checkUpdate === 'function') checkUpdate();
+        try {
+            var savedTab = localStorage.getItem('settingsTab');
+            if (savedTab && document.getElementById(savedTab)) switchSettingsTab(savedTab, null);
+        } catch (e) { }
+        renderLogs();
+        updateBatchUI();
+        if (typeof checkUpdate === 'function') checkUpdate(false);
         updateColorThemeCards();
         updateModeButtons();
         syncMetaColor();
@@ -2696,7 +2810,16 @@ tbody tr { transition: background .16s ease; }
     function saveSettings(e) {
         e.preventDefault();
         var form = e.target;
-        var btn = form.querySelector('button[type="submit"], .settings-actions .btn');
+        var pwdEl = form.querySelector('input[name="password"]');
+        var confirmEl = document.getElementById('confirmPassword');
+        if (pwdEl && pwdEl.value !== '') {
+            if (confirmEl && confirmEl.value !== pwdEl.value) {
+                showToast('两次输入的新密码不一致', 'warn');
+                if (confirmEl) confirmEl.focus();
+                return;
+            }
+        }
+        var btn = form.querySelector('.settings-actions button[type="submit"], .settings-actions .btn');
         var oldText = btn ? btn.innerHTML : '';
         if (btn) { btn.disabled = true; btn.innerHTML = '<i class="ri-loader-4-line ri-spin"></i> 保存中…'; }
         var formData = new URLSearchParams(new FormData(form));
@@ -2704,6 +2827,8 @@ tbody tr { transition: background .16s ease; }
             .then(function (r) { return r.json(); })
             .then(function (d) {
                 if (d.success) {
+                    if (pwdEl) pwdEl.value = '';
+                    if (confirmEl) confirmEl.value = '';
                     if (d.need_restart) {
                         if (d.redirect_host && d.redirect_host !== location.hostname) {
                             showToast('配置已保存，正在重启并申请证书…', 'success');
@@ -2713,11 +2838,11 @@ tbody tr { transition: background .16s ease; }
                             setTimeout(function () { location.reload(); }, 4000);
                         }
                     } else {
-                        showToast('配置已保存', 'success');
+                        showToast(d.password_changed ? '配置已保存，其他设备需重新登录' : '配置已保存', 'success');
                         setTimeout(function () { if (btn) { btn.disabled = false; btn.innerHTML = oldText; } }, 900);
                     }
                 } else {
-                    showToast('保存失败', 'warn');
+                    showToast(d.error || '保存失败', 'warn');
                     if (btn) { btn.disabled = false; btn.innerHTML = oldText; }
                 }
             }).catch(function () {
@@ -2781,17 +2906,40 @@ tbody tr { transition: background .16s ease; }
         });
     }
 
-    function checkUpdate() {
-        fetch('/check_update').then(function (r) { return r.json(); }).then(function (d) {
-            if (d.has_update) {
-                var badge = document.getElementById('settings-badge');
+    function checkUpdate(manual) {
+        var btn = document.getElementById('btn-update');
+        if (manual && btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="ri-loader-4-line ri-spin"></i> 检查中…';
+        }
+        return fetch('/check_update').then(function (r) { return r.json(); }).then(function (d) {
+            updateInfo.checked = true;
+            updateInfo.hasUpdate = !!(d && d.has_update);
+            var badge = document.getElementById('settings-badge');
+            var txt = document.getElementById('new-version-text');
+            if (updateInfo.hasUpdate) {
                 if (badge) badge.style.display = 'block';
-                var txt = document.getElementById('new-version-text');
                 if (txt) { txt.style.display = 'inline'; txt.innerText = '· 发现新版本 ' + d.latest_version; }
-                var btn = document.getElementById('btn-update');
-                if (btn) { btn.className = 'btn sm'; btn.innerText = '立即更新'; }
+                if (btn) { btn.className = 'btn sm'; btn.disabled = false; btn.innerText = '立即更新'; }
+            } else {
+                if (badge) badge.style.display = 'none';
+                if (txt) txt.style.display = 'none';
+                if (btn) { btn.className = 'btn sm'; btn.disabled = false; btn.innerText = '检查更新'; }
             }
-        }).catch(function () { });
+            if (manual) {
+                if (d && d.error) showToast('检查更新失败：' + d.error, 'warn');
+                else if (updateInfo.hasUpdate) showToast('发现新版本 ' + d.latest_version, 'success');
+                else showToast('当前已是最新版本', 'success');
+            }
+        }).catch(function () {
+            if (btn) { btn.disabled = false; btn.innerText = '检查更新'; }
+            if (manual) showToast('检查更新失败，请检查网络', 'warn');
+        });
+    }
+
+    function onUpdateBtnClick() {
+        if (updateInfo.hasUpdate) updateSystem();
+        else checkUpdate(true);
     }
 
     function updateSystem() {
@@ -2800,16 +2948,28 @@ tbody tr { transition: background .16s ease; }
             btn.disabled = true; btn.innerText = '更新中…';
             fetch('/update_sys', { method: 'POST' }).then(function (r) { return r.json(); }).then(function (d) {
                 if (d.success) { showToast('更新成功，正在重启…', 'success'); setTimeout(function () { location.reload(); }, 5000); }
-                else { showToast('更新失败: ' + d.error, 'warn'); btn.disabled = false; btn.innerText = '检查更新'; }
-            }).catch(function () { showToast('请求失败', 'warn'); btn.disabled = false; btn.innerText = '检查更新'; });
+                else { showToast('更新失败: ' + d.error, 'warn'); btn.disabled = false; btn.innerText = '立即更新'; }
+            }).catch(function () { showToast('请求失败', 'warn'); btn.disabled = false; btn.innerText = '立即更新'; });
         });
+    }
+
+    function testTelegram(btn) {
+        if (btn) btn.disabled = true;
+        fetch('/test_tg', { method: 'POST' })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                if (d && d.success) showToast('测试消息已发送，请查看 Telegram', 'success');
+                else showToast((d && d.error) || '发送失败', 'warn');
+            })
+            .catch(function () { showToast('请求失败，请检查网络', 'warn'); })
+            .finally(function () { if (btn) btn.disabled = false; });
     }
 
     function updateAgent(name) {
         showConfirm('更新节点', '确定要远程更新节点 <b>' + esc(name) + '</b> 吗？', 'warning', function () {
-            fetch('/update_agent?name=' + name, { method: 'POST' }).then(function (r) {
+            fetch('/update_agent?name=' + encodeURIComponent(name), { method: 'POST' }).then(function (r) {
                 if (r.ok) showToast('更新指令已发送', 'success'); else showToast('发送失败', 'warn');
-            });
+            }).catch(function () { showToast('请求发送失败', 'warn'); });
         });
     }
 
@@ -2828,7 +2988,7 @@ tbody tr { transition: background .16s ease; }
 
     function delAgent(name) {
         showConfirm('卸载节点', '节点 <b>' + esc(name) + '</b> 将执行自毁并断开连接，确定吗？', 'danger', function () {
-            location.href = '/delete_agent?name=' + name;
+            location.href = '/delete_agent?name=' + encodeURIComponent(name);
         });
     }
 
@@ -2928,8 +3088,9 @@ tbody tr { transition: background .16s ease; }
     /* ============================================================
        日志筛选
        ============================================================ */
-    window.allLogs = window.allLogs || [];
+    window.allLogs = (window.allLogs && window.allLogs.length) ? window.allLogs : (initialLogs || []);
     window.logFilter = window.logFilter || 'all';
+    window.logQuery = window.logQuery || '';
 
     function logCategoryLabel(cat) {
         switch (cat) {
@@ -2951,27 +3112,40 @@ tbody tr { transition: background .16s ease; }
         var tbody = document.getElementById('log-table-body');
         if (!tbody) return;
         var filter = window.logFilter || 'all';
+        var q = (window.logQuery || '').trim().toLowerCase();
         var logs = window.allLogs || [];
         var html = '';
+        var shown = 0;
         logs.forEach(function (l) {
             var cat = l.category || 'system';
             if (filter !== 'all' && cat !== filter) return;
+            if (q) {
+                var hay = ((l.time || '') + ' ' + (l.ip || '') + ' ' + (l.action || '') + ' ' + (l.msg || '')).toLowerCase();
+                if (hay.indexOf(q) < 0) return;
+            }
+            shown++;
             html += '<tr><td class="mono" style="color:var(--text-3);font-size:11.5px">' + esc(l.time) + '</td>' +
                 '<td class="mono" style="font-size:12px">' + esc(l.ip) + '</td>' +
                 '<td><span class="badge cat-' + esc(cat) + '">' + logCategoryLabel(cat) + '</span></td>' +
                 '<td><span class="badge neutral">' + esc(l.action) + '</span></td>' +
                 '<td style="color:var(--text-2)">' + esc(l.msg) + '</td></tr>';
         });
-        if (html === '') html = '<tr><td colspan="5" style="text-align:center;color:var(--text-3);padding:28px">该分类下暂无日志</td></tr>';
+        if (html === '') html = '<tr><td colspan="5" style="text-align:center;color:var(--text-3);padding:28px">' + (q ? '没有匹配的日志' : '该分类下暂无日志') + '</td></tr>';
         tbody.innerHTML = html;
+        var countEl = document.getElementById('log-count');
+        if (countEl) countEl.innerText = '共 ' + shown + ' 条';
     }
 
     /* ============================================================
        节点部署
        ============================================================ */
     async function genCmd() {
-        var n = document.getElementById('agentName').value;
+        var n = (document.getElementById('agentName').value || '').trim();
         if (!n) { showToast('请输入节点名称', 'warn'); return; }
+        if (!/^[^\s"'`$\\;|&<>\/]{1,32}$/.test(n)) {
+            showToast('节点名称不能包含空格、引号或 Shell 特殊字符，且不超过 32 个字符', 'warn');
+            return;
+        }
         var arch = document.getElementById('archType').value;
         var p = document.getElementById('connPort').value;
         var finalDwUrl = dwUrl + '-linux-' + arch;
@@ -2979,22 +3153,29 @@ tbody tr { transition: background .16s ease; }
         if (!host) {
             host = await showInput('未配置通信域名', '请输入 Master 服务器的真实 IP 地址<br><span style="color:var(--warn-text);font-weight:600">IPv6 请用中括号包裹，例如 [240e:8a::1]</span>', '例如 1.2.3.4 或 [240e::1]');
             if (!host) return;
+            host = host.trim();
+            if (!/^[^\s"']+$/.test(host)) { showToast('服务器地址不能包含空白或引号', 'warn'); return; }
         }
         var cmdEl = document.getElementById('cmdText');
         try {
             cmdEl.innerText = ' 获取专属凭证中…';
             cmdEl.style.opacity = '0.5';
             var r = await fetch('/gen_agent_token?name=' + encodeURIComponent(n));
-            var agentToken = await r.text();
+            if (!r.ok) {
+                var msg = (await r.text()).trim();
+                throw new Error(msg || '生成凭证失败');
+            }
+            var agentToken = (await r.text()).trim();
+            if (!agentToken) throw new Error('凭证为空');
             var cmd = 'curl -L -o /root/relay ' + finalDwUrl + ' && chmod +x /root/relay && /root/relay -service install -mode agent -name "' + n + '" -connect "' + host + ':' + p + '" -token "' + agentToken + '"';
             if (is_tls) cmd += ' -tls';
             cmdEl.innerText = ' ' + cmd;
             cmdEl.style.opacity = '1';
             showToast('命令已生成', 'success');
         } catch (e) {
-            cmdEl.innerText = ' 获取凭证失败，请重试';
+            cmdEl.innerText = ' ' + ((e && e.message) || '获取凭证失败，请重试');
             cmdEl.style.opacity = '0.75';
-            showToast('生成凭证失败', 'warn');
+            showToast((e && e.message) || '生成凭证失败', 'warn');
         }
     }
     function copyCmd() {
@@ -3222,11 +3403,17 @@ tbody tr { transition: background .16s ease; }
                     var newContent = doc.getElementById('rules-container');
                     if (newContent) {
                         document.getElementById('rules-container').innerHTML = newContent.innerHTML;
-                        var collapsed = JSON.parse(localStorage.getItem('collapsed_groups') || '[]');
+                        var collapsed = [];
+                        try { collapsed = JSON.parse(localStorage.getItem('collapsed_groups') || '[]'); } catch (e) { collapsed = []; }
+                        if (!Array.isArray(collapsed)) collapsed = [];
                         collapsed.forEach(function (g) {
                             var header = document.querySelector('.group-header[data-group="' + g + '"]');
                             if (header) setGroupState(header, false);
                         });
+                        // 保留当前搜索/分组筛选状态，并同步全选框
+                        filterRules();
+                        var all = document.getElementById('cb-all');
+                        if (all) { all.checked = false; all.indeterminate = false; }
                         updateBatchUI();
                     }
                 } else if (type === 'agents') {
@@ -3242,6 +3429,58 @@ tbody tr { transition: background .16s ease; }
     /* ============================================================
        WebSocket 实时数据
        ============================================================ */
+    // 仪表盘监控表：其他标签页新增规则时，按分组插入到正确位置（而不是直接堆到表尾）
+    function ensureMonitorRow(tbody, r) {
+        var existing = document.getElementById('rule-row-mon-' + r.id);
+        if (existing) return existing;
+        var group = r.group || '';
+        var header = null;
+        var headers = tbody.querySelectorAll('tr.group-header');
+        for (var i = 0; i < headers.length; i++) {
+            if ((headers[i].getAttribute('data-group') || '') === group) { header = headers[i]; break; }
+        }
+        if (!header) {
+            header = document.createElement('tr');
+            header.className = 'group-header';
+            header.setAttribute('data-group', group);
+            header.setAttribute('onclick', 'toggleGroup(this)');
+            header.innerHTML = '<td colspan="4"><div class="group-head"><span class="group-title">' +
+                '<i class="ri-arrow-down-s-line group-icon"></i>' +
+                '<i class="ri-folder-3-line" style="margin-right:5px;opacity:.75"></i>' +
+                esc(group || '默认分组') + ' <span class="group-count">0 条</span></span></div></td>';
+            tbody.appendChild(header);
+        }
+        var row = document.createElement('tr');
+        row.className = 'rule-row';
+        row.id = 'rule-row-mon-' + r.id;
+        row.setAttribute('data-group', group);
+        if (r.disabled) row.style.opacity = '0.55';
+        row.innerHTML =
+            '<td><div class="rule-name">' + esc(r.name || '未命名规则') + '</div>' +
+            '<div class="rule-id">' + esc(String(r.id).substring(0, 8)) + '…</div></td>' +
+            '<td><div class="spark-cell"><div class="mini-chart-container"><canvas id="chart-tx-' + esc(r.id) + '"></canvas></div>' +
+            '<span class="speed-text" style="color:var(--brand-strong)" id="text-tx-' + esc(r.id) + '">0 B/s</span></div></td>' +
+            '<td><div class="spark-cell"><div class="mini-chart-container"><canvas id="chart-rx-' + esc(r.id) + '"></canvas></div>' +
+            '<span class="speed-text" style="color:var(--accent-strong)" id="text-rx-' + esc(r.id) + '">0 B/s</span></div></td>' +
+            '<td class="mono" style="font-weight:600" id="text-total-' + esc(r.id) + '">' + formatBytes(r.total) + '</td>';
+        // 插到该分组最后一行之后
+        var ref = header;
+        var next = header.nextElementSibling;
+        while (next && next.classList.contains('rule-row') && (next.getAttribute('data-group') || '') === group) {
+            ref = next;
+            next = next.nextElementSibling;
+        }
+        ref.parentNode.insertBefore(row, ref.nextSibling);
+        if (header.classList.contains('group-collapsed')) row.style.display = 'none';
+        var count = 0;
+        Array.prototype.forEach.call(tbody.querySelectorAll('tr.rule-row'), function (tr) {
+            if ((tr.getAttribute('data-group') || '') === group) count++;
+        });
+        var countEl = header.querySelector('.group-count');
+        if (countEl) countEl.innerText = count + ' 条';
+        return row;
+    }
+
     function setLive(on) {
         var p = document.getElementById('live-pill');
         if (p) p.classList.toggle('off', !on);
@@ -3281,36 +3520,32 @@ tbody tr { transition: background .16s ease; }
                     var pieEmpty = document.getElementById('pie-empty');
                     if (pieEmpty) pieEmpty.style.display = sortedRules.length ? 'none' : 'grid';
 
+                    var elRules = document.getElementById('kpi-rules');
+                    if (elRules) elRules.innerText = d.rules.length;
+
                     var tbody = document.getElementById('rule-monitor-body');
                     var dashActive = document.getElementById('dashboard').classList.contains('active');
                     if (tbody && dashActive) {
+                        if (d.rules.length) {
+                            var emptyRow = tbody.querySelector('tr[data-empty="1"]');
+                            if (emptyRow) emptyRow.remove();
+                        }
                         var activeIds = new Set();
                         d.rules.forEach(function (r) {
                             activeIds.add(r.id);
+                            var prev = lastRuleStats[r.id];
                             var stx = 0, srx = 0;
-                            if (lastRuleStats[r.id]) {
-                                stx = r.tx - lastRuleStats[r.id].tx;
-                                srx = r.rx - lastRuleStats[r.id].rx;
+                            // 首次收到某条规则的数据时只记录基线，不把历史累计量当成瞬时速率
+                            if (prev) {
+                                stx = r.tx - prev.tx;
+                                srx = r.rx - prev.rx;
                                 if (stx < 0) stx = 0;
                                 if (srx < 0) srx = 0;
                             }
                             lastRuleStats[r.id] = { tx: r.tx, rx: r.rx };
 
-                            var row = document.getElementById('rule-row-mon-' + r.id);
-                            if (!row) {
-                                row = tbody.insertRow();
-                                row.id = 'rule-row-mon-' + r.id;
-                                row.className = 'rule-row';
-                                row.setAttribute('data-group', r.group || '');
-                                row.innerHTML =
-                                    '<td><div class="rule-name">' + esc(r.name || '未命名') + '</div>' +
-                                    '<div class="rule-id">' + esc(String(r.id).substring(0, 8)) + '…</div></td>' +
-                                    '<td><div class="spark-cell"><div class="mini-chart-container"><canvas id="chart-tx-' + esc(r.id) + '"></canvas></div>' +
-                                    '<span class="speed-text" style="color:var(--brand-strong)" id="text-tx-' + esc(r.id) + '">0 B/s</span></div></td>' +
-                                    '<td><div class="spark-cell"><div class="mini-chart-container"><canvas id="chart-rx-' + esc(r.id) + '"></canvas></div>' +
-                                    '<span class="speed-text" style="color:var(--accent-strong)" id="text-rx-' + esc(r.id) + '">0 B/s</span></div></td>' +
-                                    '<td class="mono" style="font-weight:600" id="text-total-' + esc(r.id) + '">' + formatBytes(r.total) + '</td>';
-                            } else {
+                            var row = ensureMonitorRow(tbody, r);
+                            if (row) {
                                 var tTx = document.getElementById('text-tx-' + r.id);
                                 if (tTx) tTx.innerText = formatSpeed(stx);
                                 var tRx = document.getElementById('text-rx-' + r.id);
@@ -3341,7 +3576,7 @@ tbody tr { transition: background .16s ease; }
                         });
 
                         Array.prototype.slice.call(tbody.children).forEach(function (tr) {
-                            if (tr.classList.contains('group-header')) return;
+                            if (tr.classList.contains('group-header') || tr.getAttribute('data-empty') === '1') return;
                             var id = tr.id.replace('rule-row-mon-', '');
                             if (id && !activeIds.has(id)) {
                                 if (ruleCharts[id]) {
@@ -3349,9 +3584,17 @@ tbody tr { transition: background .16s ease; }
                                     ruleCharts[id].rx.destroy();
                                     delete ruleCharts[id];
                                 }
+                                delete lastRuleStats[id];
                                 tr.remove();
                             }
                         });
+                        // 规则被清空时补回空状态行
+                        if (!tbody.querySelector('tr.rule-row') && !tbody.querySelector('tr[data-empty="1"]')) {
+                            var emptyTr = document.createElement('tr');
+                            emptyTr.setAttribute('data-empty', '1');
+                            emptyTr.innerHTML = '<td colspan="4"><div class="empty-state"><div class="empty-icon"><i class="ri-route-line"></i></div><div class="empty-title">还没有转发规则</div><div class="empty-desc">前往「转发管理」创建第一条链路后，这里会实时展示每条规则的上传 / 下载速率</div></div></td>';
+                            tbody.appendChild(emptyTr);
+                        }
                     }
 
                     d.rules.forEach(function (r) {
@@ -3362,7 +3605,9 @@ tbody tr { transition: background .16s ease; }
 
                         var lat = document.getElementById('rule-latency-' + r.id);
                         if (lat) {
-                            if (r.status) {
+                            if (!r.probed) {
+                                lat.innerHTML = '<i class="ri-loader-4-line ri-spin"></i> 检测中…';
+                            } else if (r.status) {
                                 var latColor = r.latency > 150 ? 'var(--warn-text)' : 'var(--ok-text)';
                                 lat.innerHTML = '<i class="ri-pulse-line"></i> <span style="color:' + latColor + ';font-weight:600">' + Number(r.latency) + ' ms</span>';
                             } else {
@@ -3370,21 +3615,30 @@ tbody tr { transition: background .16s ease; }
                             }
                         }
 
-                        var dot = document.getElementById('rule-status-dot-' + r.id);
-                        if (dot) {
-                            var parent = dot.parentElement;
-                            if (r.status) {
-                                parent.className = 'badge success';
-                                parent.innerHTML = '<span class="status-dot pulse" id="rule-status-dot-' + r.id + '"></span> 运行中';
+                        // 状态徽标：优先级 已暂停 > 流量耗尽 > 检测中 > 运行中 / 异常
+                        var badge = document.getElementById('rule-status-badge-' + r.id);
+                        if (badge) {
+                            if (r.disabled) {
+                                badge.className = 'badge neutral';
+                                badge.innerHTML = '<span class="status-dot"></span> 已暂停';
+                            } else if (r.exhausted) {
+                                badge.className = 'badge danger';
+                                badge.innerHTML = '<span class="status-dot"></span> 流量耗尽';
+                            } else if (!r.probed) {
+                                badge.className = 'badge warning';
+                                badge.innerHTML = '<span class="status-dot pulse"></span> 检测中';
+                            } else if (r.status) {
+                                badge.className = 'badge success';
+                                badge.innerHTML = '<span class="status-dot pulse"></span> 运行中';
                             } else {
-                                parent.className = 'badge danger';
-                                parent.innerHTML = '<span class="status-dot" id="rule-status-dot-' + r.id + '"></span> 异常';
+                                badge.className = 'badge danger';
+                                badge.innerHTML = '<span class="status-dot"></span> 异常';
                             }
                         }
 
                         var bLat = document.getElementById('rule-bridge-lat-' + r.id);
                         if (bLat) {
-                            if (r.bridge_latency >= 0) {
+                            if (r.bridge_latency > 0) {
                                 bLat.innerText = r.bridge_latency + 'ms';
                                 if (r.bridge_latency > 300) bLat.style.color = 'var(--danger-text)';
                                 else if (r.bridge_latency > 150) bLat.style.color = 'var(--warn-text)';
@@ -3410,7 +3664,9 @@ tbody tr { transition: background .16s ease; }
                 }
 
                 if (d.agents) {
+                    var onlineCount = 0;
                     d.agents.forEach(function (a) {
+                        if (a.is_online) onlineCount++;
                         var badge = document.getElementById('agent-status-badge-' + a.name);
                         if (badge) {
                             if (a.is_online) badge.innerHTML = '<span class="badge success"><span class="status-dot pulse"></span> 在线</span>';
@@ -3442,6 +3698,8 @@ tbody tr { transition: background .16s ease; }
                         setBar('mem', mem, 'var(--info-solid)');
                         setBar('dsk', dsk, 'var(--warn-solid)');
                     });
+                    var elOnline = document.getElementById('kpi-online');
+                    if (elOnline) elOnline.innerText = onlineCount;
                 }
 
                 if (d.logs) {
@@ -3469,9 +3727,13 @@ tbody tr { transition: background .16s ease; }
     };
 
     document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape') {
-            document.querySelectorAll('.modal.open').forEach(function (m) { m.classList.remove('open'); });
+        if (e.key !== 'Escape') return;
+        var inputModal = document.getElementById('inputModal');
+        if (inputModal && inputModal.classList.contains('open')) {
+            var btnCancel = document.getElementById('i_btn_cancel');
+            if (btnCancel) { btnCancel.click(); return; }
         }
+        document.querySelectorAll('.modal.open').forEach(function (m) { m.classList.remove('open'); });
     });
 
     initCharts();

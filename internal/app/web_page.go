@@ -103,6 +103,13 @@ func handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	dsBytes, _ := json.Marshal(dailyStats)
 
+	// 日志同时以 JSON 形式下发给前端：WebSocket 断线或首帧到达前，
+	// 日志页的分类筛选/搜索仍然能基于完整的服务端日志工作（而不是把表格清空）。
+	if displayLogs == nil {
+		displayLogs = []OpLog{}
+	}
+	logsBytes, _ := json.Marshal(displayLogs)
+
 	mu.Lock()
 	conf := config
 	mu.Unlock()
@@ -137,6 +144,7 @@ func handleDashboard(w http.ResponseWriter, r *http.Request) {
 		Ports          []string
 		Version        string
 		DailyStatsJSON template.JS
+		LogsJSON       template.JS
 	}{
 		Agents:         al,
 		OnlineAgents:   onlineAgents,
@@ -155,10 +163,12 @@ func handleDashboard(w http.ResponseWriter, r *http.Request) {
 		Ports:          cleanPorts,
 		Version:        AppVersion,
 		DailyStatsJSON: template.JS(string(dsBytes)),
+		LogsJSON:       template.JS(string(logsBytes)),
 	}
 
 	t := template.New("dash").Funcs(template.FuncMap{
 		"formatBytes": formatBytes,
+		"timeAgo":     formatRelativeTime,
 		"add":         func(a, b int64) int64 { return a + b },
 		"percent": func(currTx, currRx, limit int64) float64 {
 			if limit <= 0 {
